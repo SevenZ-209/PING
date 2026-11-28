@@ -599,7 +599,7 @@ class RefreshTokenApiIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{\"refreshToken\":1111111111111111111111111111111111111111112}",
+            "{\"refreshToken\":1111111111111111111111111111111111111111114}",
             "{\"refreshToken\":true}",
             "{\"refreshToken\":{}}",
             "{\"refreshToken\":[]}"

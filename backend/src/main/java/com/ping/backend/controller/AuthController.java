@@ -5,6 +5,8 @@ import com.ping.backend.dto.auth.RefreshRequest;
 import com.ping.backend.dto.auth.RefreshResponse;
 import com.ping.backend.service.RefreshService;
 import com.ping.backend.service.AuthService;
+import com.ping.backend.dto.auth.LogoutRequest;
+import com.ping.backend.service.LogoutService;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -14,7 +16,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.ping.backend.dto.VerifyEmailRequest;
 import jakarta.validation.Valid;
+
 import java.util.Map;
+
 import com.ping.backend.service.EmailVerificationService;
 import com.ping.backend.dto.auth.ResendVerificationRequest;
 import com.ping.backend.dto.auth.LoginRequest;
@@ -28,6 +32,8 @@ public class AuthController {
 
     private final AuthService authService;
 
+    private final LogoutService logoutService;
+
     private final EmailVerificationService emailVerificationService;
 
     private final RefreshService refreshService;
@@ -38,12 +44,14 @@ public class AuthController {
             AuthService authService,
             EmailVerificationService emailVerificationService,
             LoginService loginService,
-            RefreshService refreshService
+            RefreshService refreshService,
+            LogoutService logoutService
     ) {
         this.authService = authService;
         this.emailVerificationService = emailVerificationService;
         this.loginService = loginService;
         this.refreshService = refreshService;
+        this.logoutService = logoutService;
     }
 
     @PostMapping("/register")
@@ -109,5 +117,15 @@ public class AuthController {
                 .header("Pragma", "no-cache")
                 .body(response);
     }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(
+            @RequestBody LogoutRequest request
+    ) {
+        logoutService.logout(request);
+
+        return ResponseEntity.noContent().build();
+    }
+
 
 }

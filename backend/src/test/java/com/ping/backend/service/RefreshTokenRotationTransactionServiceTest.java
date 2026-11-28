@@ -4,6 +4,7 @@ package com.ping.backend.service;
 import com.ping.backend.config.properties.AuthProperties;
 import com.ping.backend.dto.auth.RefreshTokenRotationOutcome;
 import com.ping.backend.dto.auth.RefreshTokenRotationResult;
+import com.ping.backend.dto.auth.AccessToken;
 import com.ping.backend.entity.AuthSession;
 import com.ping.backend.entity.RefreshToken;
 import com.ping.backend.repository.AuthSessionRepository;
@@ -51,6 +52,9 @@ class RefreshTokenRotationTransactionServiceTest {
     private static final String REPLACEMENT_TOKEN_HASH =
             "b".repeat(64);
 
+    private static final AccessToken ACCESS_TOKEN =
+            new AccessToken("sample-access-token", 900L);
+
     private static final Instant CREATED_AT =
             Instant.parse("2026-01-01T00:00:00Z");
 
@@ -71,6 +75,9 @@ class RefreshTokenRotationTransactionServiceTest {
 
     @Mock
     private RefreshTokenGenerator refreshTokenGenerator;
+
+    @Mock
+    private JwtTokenService jwtTokenService;
 
     private RefreshTokenRotationTransactionService transactionService;
 
@@ -113,7 +120,10 @@ class RefreshTokenRotationTransactionServiceTest {
 
         assertThat(currentToken.getConsumedAt()).isNull();
 
-        verifyNoInteractions(refreshTokenGenerator);
+        verifyNoInteractions(
+                refreshTokenGenerator,
+                jwtTokenService
+        );
 
         verify(refreshTokenRepository, never()).flush();
 
@@ -161,7 +171,10 @@ class RefreshTokenRotationTransactionServiceTest {
         inOrder.verify(refreshTokenRepository)
                 .findByTokenHash(TOKEN_HASH);
 
-        verifyNoInteractions(refreshTokenGenerator);
+        verifyNoInteractions(
+                refreshTokenGenerator,
+                jwtTokenService
+        );
 
         verifyNoMoreInteractions(
                 refreshTokenRepository,
@@ -176,6 +189,7 @@ class RefreshTokenRotationTransactionServiceTest {
                 authSessionRepository,
                 refreshTokenRepository,
                 refreshTokenGenerator,
+                jwtTokenService,
                 new AuthProperties(
                         REFRESH_TOKEN_TTL,
                         SESSION_TTL
@@ -198,12 +212,20 @@ class RefreshTokenRotationTransactionServiceTest {
                 .thenReturn(Optional.of(currentToken));
     }
 
+
     private void stubReplacementGeneration() {
+        stubAccessTokenGeneration();
+
         when(refreshTokenGenerator.generate())
                 .thenReturn(REPLACEMENT_RAW_TOKEN);
 
         when(refreshTokenGenerator.hash(REPLACEMENT_RAW_TOKEN))
                 .thenReturn(REPLACEMENT_TOKEN_HASH);
+    }
+
+    private void stubAccessTokenGeneration() {
+        when(jwtTokenService.generateAccessToken(USER_ID))
+                .thenReturn(ACCESS_TOKEN);
     }
 
     private RefreshToken captureReplacementToken() {
@@ -238,6 +260,8 @@ class RefreshTokenRotationTransactionServiceTest {
         assertThat(result.userId()).isEqualTo(USER_ID);
 
         assertThat(result.sessionId()).isEqualTo(SESSION_ID);
+
+        assertThat(result.accessToken()).isSameAs(ACCESS_TOKEN);
 
         assertThat(result.rawRefreshToken())
                 .isEqualTo(REPLACEMENT_RAW_TOKEN);
@@ -339,10 +363,19 @@ class RefreshTokenRotationTransactionServiceTest {
                 .isEqualTo(sessionExpiration);
     }
 
+
     @Test
     void rotate_whenSuccessful_executesOperationsInCorrectOrder() {
         stubTokenLookup();
         stubReplacementGeneration();
+
+        when(jwtTokenService.generateAccessToken(USER_ID))
+                .thenAnswer(invocation -> {
+                    assertThat(currentToken.isConsumed()).isFalse();
+                    assertThat(session.isRevoked()).isFalse();
+
+                    return ACCESS_TOKEN;
+                });
 
         doAnswer(invocation -> {
             assertThat(currentToken.isConsumed()).isTrue();
@@ -361,6 +394,7 @@ class RefreshTokenRotationTransactionServiceTest {
         InOrder inOrder = inOrder(
                 refreshTokenRepository,
                 authSessionRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
 
@@ -372,6 +406,9 @@ class RefreshTokenRotationTransactionServiceTest {
 
         inOrder.verify(refreshTokenRepository)
                 .findByTokenHash(TOKEN_HASH);
+
+        inOrder.verify(jwtTokenService)
+                .generateAccessToken(USER_ID);
 
         inOrder.verify(refreshTokenGenerator)
                 .generate();
@@ -388,9 +425,11 @@ class RefreshTokenRotationTransactionServiceTest {
         verifyNoMoreInteractions(
                 refreshTokenRepository,
                 authSessionRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
     }
+
 
     @Test
     void rotate_whenClockHasNanosecondPrecision_truncatesToMicroseconds() {
@@ -917,7 +956,8 @@ class RefreshTokenRotationTransactionServiceTest {
         verifyNoInteractions(
                 authSessionRepository,
                 refreshTokenRepository,
-                refreshTokenGenerator
+                refreshTokenGenerator,
+                jwtTokenService
         );
 
         assertThat(currentToken.getConsumedAt()).isNull();
@@ -960,7 +1000,10 @@ class RefreshTokenRotationTransactionServiceTest {
 
         assertThat(session.getRevokedAt()).isNull();
 
-        verifyNoInteractions(refreshTokenGenerator);
+        verifyNoInteractions(
+                refreshTokenGenerator,
+                jwtTokenService
+        );
 
         verifyNoMoreInteractions(
                 authSessionRepository,
@@ -970,8 +1013,64 @@ class RefreshTokenRotationTransactionServiceTest {
 
 
     @Test
+    void rotate_whenJwtGenerationFails_doesNotConsumeCurrentToken() {
+        stubTokenLookup();
+
+        IllegalStateException failure =
+                new IllegalStateException(
+                        "Simulated JWT generation failure"
+                );
+
+        when(jwtTokenService.generateAccessToken(USER_ID))
+                .thenThrow(failure);
+
+        assertThatThrownBy(() ->
+                transactionService.rotate(TOKEN_HASH)
+        ).isSameAs(failure);
+
+        assertThat(currentToken.getConsumedAt()).isNull();
+
+        assertThat(session.getRevokedAt()).isNull();
+
+        assertThat(session.isActive(CURRENT_TIME)).isTrue();
+
+        InOrder inOrder = inOrder(
+                refreshTokenRepository,
+                authSessionRepository,
+                jwtTokenService
+        );
+
+        inOrder.verify(refreshTokenRepository)
+                .findSessionIdByTokenHash(TOKEN_HASH);
+
+        inOrder.verify(authSessionRepository)
+                .findByIdForUpdate(SESSION_ID);
+
+        inOrder.verify(refreshTokenRepository)
+                .findByTokenHash(TOKEN_HASH);
+
+        inOrder.verify(jwtTokenService)
+                .generateAccessToken(USER_ID);
+
+        verifyNoInteractions(refreshTokenGenerator);
+
+        verify(refreshTokenRepository, never()).flush();
+
+        verify(refreshTokenRepository, never())
+                .saveAndFlush(any(RefreshToken.class));
+
+        verifyNoMoreInteractions(
+                authSessionRepository,
+                refreshTokenRepository,
+                jwtTokenService
+        );
+    }
+
+
+    @Test
     void rotate_whenReplacementGenerationFails_doesNotConsumeCurrentToken() {
         stubTokenLookup();
+        stubAccessTokenGeneration();
 
         IllegalStateException failure =
                 new IllegalStateException(
@@ -992,6 +1091,7 @@ class RefreshTokenRotationTransactionServiceTest {
         InOrder inOrder = inOrder(
                 refreshTokenRepository,
                 authSessionRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
 
@@ -1004,11 +1104,15 @@ class RefreshTokenRotationTransactionServiceTest {
         inOrder.verify(refreshTokenRepository)
                 .findByTokenHash(TOKEN_HASH);
 
+        inOrder.verify(jwtTokenService)
+                .generateAccessToken(USER_ID);
+
         inOrder.verify(refreshTokenGenerator).generate();
 
         verifyNoMoreInteractions(
                 authSessionRepository,
                 refreshTokenRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
     }
@@ -1017,6 +1121,7 @@ class RefreshTokenRotationTransactionServiceTest {
     @Test
     void rotate_whenReplacementHashingFails_doesNotConsumeCurrentToken() {
         stubTokenLookup();
+        stubAccessTokenGeneration();
 
         IllegalStateException failure =
                 new IllegalStateException(
@@ -1040,6 +1145,7 @@ class RefreshTokenRotationTransactionServiceTest {
         InOrder inOrder = inOrder(
                 refreshTokenRepository,
                 authSessionRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
 
@@ -1052,6 +1158,9 @@ class RefreshTokenRotationTransactionServiceTest {
         inOrder.verify(refreshTokenRepository)
                 .findByTokenHash(TOKEN_HASH);
 
+        inOrder.verify(jwtTokenService)
+                .generateAccessToken(USER_ID);
+
         inOrder.verify(refreshTokenGenerator).generate();
 
         inOrder.verify(refreshTokenGenerator)
@@ -1060,10 +1169,10 @@ class RefreshTokenRotationTransactionServiceTest {
         verifyNoMoreInteractions(
                 authSessionRepository,
                 refreshTokenRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
     }
-
 
     @Test
     void rotate_whenConsumptionFlushFails_doesNotPersistReplacement() {
@@ -1091,6 +1200,7 @@ class RefreshTokenRotationTransactionServiceTest {
         InOrder inOrder = inOrder(
                 refreshTokenRepository,
                 authSessionRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
 
@@ -1102,6 +1212,9 @@ class RefreshTokenRotationTransactionServiceTest {
 
         inOrder.verify(refreshTokenRepository)
                 .findByTokenHash(TOKEN_HASH);
+
+        inOrder.verify(jwtTokenService)
+                .generateAccessToken(USER_ID);
 
         inOrder.verify(refreshTokenGenerator).generate();
 
@@ -1116,6 +1229,7 @@ class RefreshTokenRotationTransactionServiceTest {
         verifyNoMoreInteractions(
                 authSessionRepository,
                 refreshTokenRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
     }
@@ -1150,6 +1264,7 @@ class RefreshTokenRotationTransactionServiceTest {
         InOrder inOrder = inOrder(
                 refreshTokenRepository,
                 authSessionRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
 
@@ -1161,6 +1276,9 @@ class RefreshTokenRotationTransactionServiceTest {
 
         inOrder.verify(refreshTokenRepository)
                 .findByTokenHash(TOKEN_HASH);
+
+        inOrder.verify(jwtTokenService)
+                .generateAccessToken(USER_ID);
 
         inOrder.verify(refreshTokenGenerator).generate();
 
@@ -1185,11 +1303,9 @@ class RefreshTokenRotationTransactionServiceTest {
         verifyNoMoreInteractions(
                 authSessionRepository,
                 refreshTokenRepository,
+                jwtTokenService,
                 refreshTokenGenerator
         );
     }
-
-
-
 
 }

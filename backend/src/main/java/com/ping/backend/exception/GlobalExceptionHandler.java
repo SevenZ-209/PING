@@ -6,8 +6,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import com.ping.backend.exception.InvalidVerificationTokenException;
-import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -96,5 +94,31 @@ public class GlobalExceptionHandler {
                         exception.getMessage()
                 ));
     }
+
+
+    @ExceptionHandler(InvalidRefreshRequestException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidRefreshRequest(
+            InvalidRefreshRequestException exception
+    ) {
+        return ResponseEntity
+                .status(HttpStatus.BAD_REQUEST)
+                .body(new ApiErrorResponse(
+                        "INVALID_REFRESH_REQUEST",
+                        "Invalid refresh token format"
+                ));
+    }
+
+    @ExceptionHandler(InvalidRefreshTokenException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidRefreshToken(
+            InvalidRefreshTokenException exception
+    ) {
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .body(new ApiErrorResponse(
+                        "INVALID_REFRESH_TOKEN",
+                        "Invalid or expired refresh token"
+                ));
+    }
+
 
 }

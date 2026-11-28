@@ -11,11 +11,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RefreshTokenRotationResultTest {
 
     @Test
-    void toString_doesNotExposeRawRefreshToken() {
+    void toString_doesNotExposeAuthenticationTokens() {
         UUID userId = UUID.randomUUID();
         UUID sessionId = UUID.randomUUID();
 
         String rawToken = "A".repeat(43);
+        String rawAccessToken = "sample-access-token";
+
+        AccessToken accessToken = new AccessToken(
+                rawAccessToken,
+                900L
+        );
 
         Instant refreshTokenExpiresAt =
                 Instant.parse("2026-12-01T00:00:00Z");
@@ -27,6 +33,7 @@ class RefreshTokenRotationResultTest {
                 new RefreshTokenRotationResult(
                         userId,
                         sessionId,
+                        accessToken,
                         rawToken,
                         refreshTokenExpiresAt,
                         sessionExpiresAt
@@ -34,6 +41,8 @@ class RefreshTokenRotationResultTest {
 
         assertThat(result.toString())
                 .doesNotContain(rawToken)
+                .doesNotContain(rawAccessToken)
+                .contains("accessToken=REDACTED")
                 .contains("rawRefreshToken=REDACTED")
                 .contains("userId=" + userId)
                 .contains("sessionId=" + sessionId)

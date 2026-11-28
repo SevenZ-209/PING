@@ -1,6 +1,9 @@
 package com.ping.backend.controller;
 
 import com.ping.backend.dto.auth.RegisterRequest;
+import com.ping.backend.dto.auth.RefreshRequest;
+import com.ping.backend.dto.auth.RefreshResponse;
+import com.ping.backend.service.RefreshService;
 import com.ping.backend.service.AuthService;
 
 import org.springframework.http.HttpStatus;
@@ -27,16 +30,20 @@ public class AuthController {
 
     private final EmailVerificationService emailVerificationService;
 
+    private final RefreshService refreshService;
+
     private final LoginService loginService;
 
     public AuthController(
             AuthService authService,
             EmailVerificationService emailVerificationService,
-            LoginService loginService
+            LoginService loginService,
+            RefreshService refreshService
     ) {
         this.authService = authService;
         this.emailVerificationService = emailVerificationService;
         this.loginService = loginService;
+        this.refreshService = refreshService;
     }
 
     @PostMapping("/register")
@@ -84,6 +91,18 @@ public class AuthController {
             @RequestBody LoginRequest request
     ) {
         LoginResponse response = loginService.login(request);
+
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("Pragma", "no-cache")
+                .body(response);
+    }
+
+    @PostMapping("/refresh")
+    public ResponseEntity<RefreshResponse> refresh(
+            @RequestBody RefreshRequest request
+    ) {
+        RefreshResponse response = refreshService.refresh(request);
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())

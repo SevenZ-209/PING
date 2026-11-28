@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import com.ping.backend.dto.auth.AccessToken;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -27,6 +28,7 @@ public class RefreshTokenRotationTransactionService {
     private final AuthSessionRepository authSessionRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final RefreshTokenGenerator refreshTokenGenerator;
+    private final JwtTokenService jwtTokenService;
     private final AuthProperties authProperties;
     private final Clock clock;
 
@@ -34,12 +36,14 @@ public class RefreshTokenRotationTransactionService {
             AuthSessionRepository authSessionRepository,
             RefreshTokenRepository refreshTokenRepository,
             RefreshTokenGenerator refreshTokenGenerator,
+            JwtTokenService jwtTokenService,
             AuthProperties authProperties,
             Clock clock
     ) {
         this.authSessionRepository = authSessionRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.refreshTokenGenerator = refreshTokenGenerator;
+        this.jwtTokenService = jwtTokenService;
         this.authProperties = authProperties;
         this.clock = clock;
     }
@@ -107,6 +111,11 @@ public class RefreshTokenRotationTransactionService {
             refreshTokenExpiresAt = sessionExpiresAt;
         }
 
+        AccessToken accessToken =
+                jwtTokenService.generateAccessToken(
+                        session.getUserId()
+                );
+
         String rawRefreshToken = refreshTokenGenerator.generate();
 
         String replacementTokenHash =
@@ -130,6 +139,7 @@ public class RefreshTokenRotationTransactionService {
                 new RefreshTokenRotationResult(
                         session.getUserId(),
                         session.getId(),
+                        accessToken,
                         rawRefreshToken,
                         refreshTokenExpiresAt,
                         sessionExpiresAt

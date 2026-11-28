@@ -15,14 +15,18 @@ class RefreshTokenRotationOutcomeTest {
 
     private final String rawToken = "A".repeat(43);
 
+    private final String rawAccessToken = "sample-access-token";
+
     private final RefreshTokenRotationResult result =
             new RefreshTokenRotationResult(
                     UUID.randomUUID(),
                     UUID.randomUUID(),
+                    new AccessToken(rawAccessToken, 900L),
                     rawToken,
                     Instant.parse("2026-12-01T00:00:00Z"),
                     Instant.parse("2027-01-30T00:00:00Z")
             );
+
 
     @Test
     void success_containsRotationResult() {
@@ -107,13 +111,16 @@ class RefreshTokenRotationOutcomeTest {
     }
 
     @Test
-    void toString_doesNotExposeRawRefreshToken() {
+    void toString_doesNotExposeAuthenticationTokens() {
         RefreshTokenRotationOutcome outcome =
                 RefreshTokenRotationOutcome.success(result);
 
         assertThat(outcome.toString())
                 .doesNotContain(rawToken)
+                .doesNotContain(rawAccessToken)
                 .contains("status=SUCCESS")
+                .contains("accessToken=REDACTED")
                 .contains("rawRefreshToken=REDACTED");
     }
+
 }

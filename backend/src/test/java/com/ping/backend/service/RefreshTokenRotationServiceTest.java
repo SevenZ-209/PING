@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import com.ping.backend.dto.auth.AccessToken;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -54,6 +55,7 @@ class RefreshTokenRotationServiceTest {
         rotationResult = new RefreshTokenRotationResult(
                 UUID.randomUUID(),
                 UUID.randomUUID(),
+                new AccessToken("sample-access-token", 900L),
                 REPLACEMENT_TOKEN,
                 Instant.parse("2026-12-01T00:00:00Z"),
                 Instant.parse("2027-01-30T00:00:00Z")

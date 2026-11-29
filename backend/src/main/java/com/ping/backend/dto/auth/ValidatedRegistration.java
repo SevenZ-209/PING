@@ -1,4 +1,3 @@
-
 package com.ping.backend.dto.auth;
 
 public record ValidatedRegistration(
@@ -6,4 +5,9 @@ public record ValidatedRegistration(
         String password,
         String displayName
 ) {
+
+    @Override
+    public String toString() {
+        return "ValidatedRegistration[password=REDACTED]";
+    }
 }

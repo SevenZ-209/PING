@@ -1,4 +1,3 @@
-
 package com.ping.backend.dto.auth;
 
 public record RegisterRequest(
@@ -6,4 +5,9 @@ public record RegisterRequest(
         String password,
         String displayName
 ) {
+
+    @Override
+    public String toString() {
+        return "RegisterRequest[password=REDACTED]";
+    }
 }

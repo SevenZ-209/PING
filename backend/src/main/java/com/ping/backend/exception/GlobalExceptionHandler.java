@@ -2,6 +2,7 @@ package com.ping.backend.exception;
 
 import com.ping.backend.dto.ApiErrorResponse;
 
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -120,5 +121,16 @@ public class GlobalExceptionHandler {
                 ));
     }
 
-
+    @ExceptionHandler(CurrentUserNotFoundException.class)
+    public ResponseEntity<ApiErrorResponse> handleCurrentUserNotFound(
+            CurrentUserNotFoundException exception
+    ) {
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .header(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
+                .body(new ApiErrorResponse(
+                        "UNAUTHORIZED",
+                        "Authentication is required"
+                ));
+    }
 }

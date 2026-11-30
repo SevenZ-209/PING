@@ -1,12 +1,12 @@
-﻿# PING — Authentication Backend
+# PING — Authentication Backend
 
-**Milestone:** M2.5.4 — Refresh Token Persistence & Rotation
-**Verification baseline:** 28 November 2026 — 600 passing test executions, 54 test classes.
-**Status:** Backend implementation and local regression verified; milestone closure and final hardening commit pending.
+**Milestones:** M2.5.4 — Refresh Token Persistence & Rotation; M2.5.5 — Logout & Current User API
+**Verification baseline:** 30 November 2026 — 611 passing test executions, 56 test classes.
+**Status:** Backend implementation and local regression tests verified; M2.5.5 packaging and final Git/CI verification pending.
 
 ## 1. Overview
 
-PING is a mobile-first social application for spontaneous meetups. Its authentication backend supports email/password registration, email verification, verification resend, login, access-token issuance, persistent refresh-token rotation, reuse detection and session-scoped logout. Mobile integration is planned, not implemented by this milestone.
+PING is a mobile-first social application for spontaneous meetups. Its authentication backend supports email/password registration, email verification, verification resend, login, access-token issuance, persistent refresh-token rotation, reuse detection, session-scoped logout and authenticated current-user retrieval. Mobile integration is planned, not implemented by this milestone.
 
 The backend uses Java 17, Spring Boot 4.2.0, Spring Security, Spring Data JPA, Criteria API, PostgreSQL 17, Flyway and Maven. Tests use JUnit, Mockito, MockMvc and PostgreSQL Testcontainers.
 
@@ -16,6 +16,9 @@ The backend uses Java 17, Spring Boot 4.2.0, Spring Security, Spring Data JPA, C
 flowchart TD
     Client[Mobile client — planned] --> Security[Spring Security]
     Security --> Controller[AuthController]
+    Security --> UserController[UserController]
+    UserController --> UserService[UserService]
+    UserService --> Repos
     Controller --> Auth[AuthService]
     Controller --> Verify[EmailVerificationService]
     Controller --> Login[LoginService]
@@ -124,6 +127,31 @@ Illustrative response only; token placeholders are not usable credentials.
 
 `expiresIn` is measured in seconds; expiration timestamps are UTC instants. Login and refresh responses explicitly set `Cache-Control: no-store` and `Pragma: no-cache`. Protected endpoints use `Authorization: Bearer <accessToken>`.
 
+### Current user — GET /api/v1/users/me
+
+Requires `Authorization: Bearer <accessToken>`. No request body or client-supplied user identifier is required. Spring Security validates the JWT before `UserController` extracts its UUID subject. `UserService.getCurrentUser(UUID)` retrieves the user through `UserRepository.findById` in a read-only transaction and explicitly maps `CurrentUserResponse`.
+
+Success: HTTP 200, `Cache-Control: no-store`, `Pragma: no-cache`.
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "email": "user@example.com",
+  "displayName": "PING User",
+  "emailVerified": true
+}
+```
+
+The response contains exactly four fields; `emailVerified` is derived from whether `emailVerifiedAt` is non-null. Password hashes and internal timestamps are not exposed. Profile data comes from the current database row, not JWT profile claims.
+
+Missing, expired or invalid access tokens return HTTP 401 through Spring Security. A valid JWT whose user has been deleted also returns HTTP 401, with `WWW-Authenticate: Bearer` and the following application error body:
+
+```json
+{"code":"UNAUTHORIZED","message":"Authentication is required"}
+```
+
+The deleted-user case is mapped by `GlobalExceptionHandler` from `CurrentUserNotFoundException`. Repository failures propagate rather than being converted into authentication errors; the exact deployed HTTP 500 response is not tested. The endpoint does not check session revocation; an unexpired JWT may still retrieve an existing user after logout. No database migration or additional dependency is required.
+
 ### Error contracts
 
 Application errors use `{"code":"...","message":"..."}`.
@@ -137,7 +165,7 @@ Application errors use `{"code":"...","message":"..."}`.
 | 400 | `INVALID_REFRESH_REQUEST` | Missing, null, blank or invalid-format refresh token field |
 | 401 | `INVALID_CREDENTIALS` | Invalid credentials |
 | 401 | `INVALID_REFRESH_TOKEN` | Unknown, expired, consumed or otherwise unusable refresh token |
-| 401 | `UNAUTHORIZED` | Authentication required or invalid Bearer authentication |
+| 401 | `UNAUTHORIZED` | Authentication required, invalid Bearer authentication or deleted current user |
 | 403 | `EMAIL_NOT_VERIFIED` | Correct credentials but unverified email |
 | 403 | `ACCESS_DENIED` | Access denied by security configuration |
 | 409 | `EMAIL_ALREADY_EXISTS` | Duplicate registration email |
@@ -217,7 +245,7 @@ Configuration lives in `src/main/resources/application.yaml`. JWT issuer default
 
 ## 8. Mobile integration guidelines (planned)
 
-For React Native + Expo, keep the access JWT in memory and store the refresh token in Expo SecureStore. Do not log credentials or place them in ordinary persistent storage. On application restart, restore authentication through refresh when possible.
+For React Native + Expo, keep the access JWT in memory and store the refresh token in Expo SecureStore. Do not log credentials or place them in ordinary persistent storage. On application restart, restore authentication through refresh when possible. After login or successful refresh, call `GET /api/v1/users/me` with the access JWT to load the current profile. Treat a 401 as an authentication failure; avoid unbounded refresh retries.
 
 Use a single in-flight refresh operation for a session; concurrent retries of an old token can trigger strict reuse detection. Replace the stored refresh token after a successful rotation before issuing further refresh requests. Avoid automatically retrying an ambiguous refresh response with the old token: the server may have committed rotation even if the response was lost. Require reauthentication when recovery cannot be established safely.
 
@@ -233,8 +261,9 @@ During logout, prevent new refresh operations and coordinate any in-flight refre
 | Refresh API | 544 |
 | Logout API | 595 |
 | Sensitive data hardening | 600 |
+| Current User API | 611 |
 
-The final reported local baseline is **600 tests, zero failures, zero errors, zero skipped, 54 test classes**. This is the backend-wide test count, not an authentication coverage percentage. One additional Java file (`MutableClock`) supports deterministic expiry tests. Logout contributes 51 executions: 17 unit, 10 PostgreSQL integration, 5 concurrency and 19 API integration tests. The five concurrency tests passed three consecutive runs. Five additional unit tests cover sensitive record redaction.
+The final reported local baseline is **611 tests, zero failures, zero errors, zero skipped, 56 test classes**. This is the backend-wide test count, not an authentication coverage percentage. One additional Java file (`MutableClock`) supports deterministic expiry tests. Logout contributes 51 executions: 17 unit, 10 PostgreSQL integration, 5 concurrency and 19 API integration tests. The five concurrency tests passed three consecutive runs. Five additional unit tests cover sensitive record redaction. Current User adds four service unit tests and seven real-JWT PostgreSQL/MockMvc integration tests covering mapping, repository failure propagation, exact response fields, cache headers, statelessness, user isolation, profile freshness and missing, expired, malformed or deleted-user authentication.
 
 Real PostgreSQL integration tests verify constraints, rollback, recovery, session isolation and concurrency. Lock contention is observed using `pg_blocking_pids()` with bounded waits. MockMvc tests exercise real security and controller behavior; selected external email operations are mocked. The corrected numeric JSON fixture is canonical Base64URL if coerced to a string, so a format validator alone cannot mask the deserialization regression.
 
@@ -244,7 +273,7 @@ Run locally on Windows with Docker Desktop running:
 .\mvnw.cmd clean verify
 ```
 
-The user reported the 600 passing executions and confirmed creation of `target/backend-0.0.1-SNAPSHOT.jar`. Step 10 CI/CD success was reported; the subsequent hardening and documentation commit has not yet been verified in CI/CD.
+The user reported 600 passing executions, JAR creation and CI/CD success for M2.5.4. For M2.5.5, the user reported 611 passing executions and 56 test classes; final Maven build status, packaging, Git checks and CI/CD are not yet confirmed.
 
 ## 10. Known limitations and release backlog
 
@@ -262,4 +291,4 @@ The source review and automated tests do not establish production readiness, pen
 
 ## 11. Source and verification basis
 
-This document reflects the supplied backend source archive, the Step 11.B.1 redaction patch and subsequent reported Maven/Git results. It documents current behavior and explicitly distinguishes proposed mobile guidance and release backlog. Update this document whenever authentication contracts, token lifetimes, transaction boundaries or security guarantees change.
+This document reflects the supplied backend source archive, the Step 11.B.1 redaction patch, M2.5.5 Step 02–04 source patches and subsequent reported Maven/Git results. It documents current behavior and explicitly distinguishes proposed mobile guidance and release backlog. Update this document whenever authentication contracts, token lifetimes, transaction boundaries or security guarantees change.

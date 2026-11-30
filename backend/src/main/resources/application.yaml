@@ -1,4 +1,3 @@
-
 spring:
   jpa:
     hibernate:
@@ -28,3 +27,19 @@ jwt:
 auth:
   refresh-token-ttl: 30d
   session-ttl: 90d
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+server:
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false

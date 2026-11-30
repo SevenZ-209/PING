@@ -4,6 +4,11 @@ package com.ping.backend.controller;
 import com.ping.backend.repository.UserRepository;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -1104,4 +1109,48 @@ class AuthControllerIntegrationTest {
     }
 
 
+
+    private static Stream<Arguments> nonStringAuthenticationInputs() {
+        return Stream.of("12345678", "true", "{}", "[]")
+                .flatMap(value -> Stream.of(
+                        Arguments.of("/api/v1/auth/register", "email", """
+                                {"email":%s,"password":"password123","displayName":"Test User"}
+                                """.formatted(value)),
+                        Arguments.of("/api/v1/auth/register", "password", """
+                                {"email":"strict-test@example.com","password":%s,"displayName":"Test User"}
+                                """.formatted(value)),
+                        Arguments.of("/api/v1/auth/register", "displayName", """
+                                {"email":"strict-test@example.com","password":"password123","displayName":%s}
+                                """.formatted(value)),
+                        Arguments.of(LOGIN_URL, "email", """
+                                {"email":%s,"password":"password123"}
+                                """.formatted(value)),
+                        Arguments.of(LOGIN_URL, "password", """
+                                {"email":"strict-test@example.com","password":%s}
+                                """.formatted(value)),
+                        Arguments.of("/api/v1/auth/verify-email", "token", """
+                                {"token":%s}
+                                """.formatted(value)),
+                        Arguments.of(RESEND_URL, "email", """
+                                {"email":%s}
+                                """.formatted(value))
+                ));
+    }
+
+    @ParameterizedTest(name = "{index}: {0} rejects non-string {1}")
+    @MethodSource("nonStringAuthenticationInputs")
+    void authenticationRequests_rejectNonStringValuesDuringDeserialization(
+            String endpoint,
+            String field,
+            String body
+    ) throws Exception {
+        mockMvc.perform(post(endpoint)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(result -> assertThat(result.getResolvedException())
+                        .isInstanceOf(HttpMessageNotReadableException.class));
+
+        verifyNoInteractions(emailSender);
+    }
 }

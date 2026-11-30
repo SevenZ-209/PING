@@ -1,8 +1,8 @@
 # PING — Authentication Backend
 
-**Milestones:** M2.5.4 — Refresh Token Persistence & Rotation; M2.5.5 — Logout & Current User API
-**Verification baseline:** 30 November 2026 — 611 passing test executions, 56 test classes.
-**Status:** Backend implementation and local regression tests verified; M2.5.5 packaging and final Git/CI verification pending.
+**Milestones:** M2.5.4 — Refresh Token Persistence & Rotation; M2.5.5 — Logout & Current User API; M2.5.6 — Security Testing & CI
+**Verification baseline:** 30 November 2026 — 640 passing test executions, 57 test classes.
+**Status:** Backend implementation, local regression, JAR packaging and dependency rescan verified; M2.5.6 remote CI execution pending.
 
 ## 1. Overview
 
@@ -45,7 +45,7 @@ This is a simplified dependency overview, not an exhaustive class diagram.
 | --- | --- |
 | `config`, `config.properties` | Security, password encoder, JWT, clock and validated TTL configuration |
 | `controller`, `dto` | HTTP contracts and typed request/response objects |
-| `validation`, `serialization` | Business input validation and strict refresh-token JSON types |
+| `validation`, `serialization` | Business input validation and strict authentication JSON string types |
 | `service` | Authentication workflows and transaction boundaries |
 | `entity` | Persistent state and domain transitions |
 | `repository`, `repository.impl` | Spring Data JPA and custom Criteria API queries |
@@ -94,7 +94,7 @@ Base path: `/api/v1/auth`. All six endpoints use POST with `Content-Type: applic
 | `/refresh` | `refreshToken` | 200, replacement token response |
 | `/logout` | `refreshToken` | 204, no body |
 
-Registration requires a nonblank password of at least 8 Java string characters and at most 72 UTF-8 bytes, a valid email and a nonblank trimmed display name of at most 100 Java string characters. Login checks email and nonblank password with the same byte limit. Refresh and logout require a canonical 43-character unpadded Base64URL string representing 32 bytes. JSON numbers, booleans, objects and arrays are rejected for those token fields.
+Registration requires a nonblank password of at least 8 Java string characters and at most 72 UTF-8 bytes, a valid email and a nonblank trimmed display name of at most 100 Java string characters. Login checks email and nonblank password with the same byte limit. Refresh and logout require a canonical 43-character unpadded Base64URL string representing 32 bytes. JSON numbers, booleans, objects and arrays are rejected for all nine string fields across the six authentication request DTOs; null/missing fields remain subject to existing validation.
 
 ### Success messages
 
@@ -235,13 +235,41 @@ Concurrent operations on one session serialize; different sessions can progress 
 - BCrypt password hashing; stateless Spring Security; form login and HTTP Basic disabled.
 - HS256 JWT signing with a Base64-encoded 32-byte key; issuer, audience, UUID subject and timestamp validation; zero configured clock skew.
 - Refresh tokens and verification tokens are stored as hashes, not raw credentials.
-- Field-local strict JSON deserialization for refresh and logout prevents numeric-to-string coercion.
+- Field-local `StrictStringDeserializer` (Jackson 3) on registration, login, verification, resend, refresh and logout prevents non-string JSON coercion. `VerifyEmailRequest.toString()` redacts its token.
 - Sensitive record `toString()` implementations redact passwords, verification tokens and authentication tokens. Redaction does not protect direct accessor use or arbitrary serialization/logging.
 - Hibernate schema validation, Flyway migrations and disabled Open Session in View.
 - Environment variables `DB_PASSWORD`, `JWT_SECRET`, `RESEND_API_KEY`; `RESEND_FROM_EMAIL` is optional with a development default. Local datasource settings must be overridden for deployment.
 - Repository ignore rules cover `.env` and `.env.*`, except `.env.example`. The current tracked-file check found no matching environment files; historical Git secrets have not been audited.
 
 Configuration lives in `src/main/resources/application.yaml`. JWT issuer defaults to `ping-backend`, audience to `ping-api`. Do not reuse test keys or development credentials in production. HTTPS is required for deployed authentication traffic; transport security is not established by these application controls alone.
+
+### Configuration hardening
+
+Main configuration explicitly exposes only `health` over Actuator HTTP, with `show-details: never`. Existing Spring Security authorization still applies. Framework error settings disable message, binding errors, stack traces and exception class disclosure. Custom application error handlers remain separate. These settings were statically reviewed; deployed HTTP behavior still requires a smoke test. Test resources have separate configuration and test-only credentials.
+
+Development Compose publishes PostgreSQL on loopback (`127.0.0.1:5432`), requires a password environment variable, uses a named volume and healthcheck, and tracks the `postgres:17` major tag. Production image pinning, TLS, logging and environment configuration remain deployment work.
+
+Local Java was upgraded from Oracle 17.0.12 to Eclipse Temurin 17.0.21.1+2; `JAVA_HOME`, Java CLI and Maven 3.10.1 were verified. CI uses Temurin 17 (patch version not pinned).
+
+### Dependency security
+
+CycloneDX Maven plugin 2.9.3 generates JSON/XML SBOMs (specification 1.6), including test scope. OSV-Scanner 2.7.1 scanned 166 packages on 30 November 2026. Initial scan found two affected packages sharing one advisory: GHSA-w33c-445m-f8w7 / CVE-2023-3635 (CVSS 5.9, Medium, malformed GZIP denial of service). Both `com.squareup.okio:okio` and `okio-jvm` resolved from 3.2.0 to 3.4.0 via Maven dependency management; Resend 4.0.0 and OkHttp 4.11.0 were unchanged. Kotlin stdlib-common also changed from 1.6.20 to 1.8.0. The regenerated SBOM contained 166 packages and the subsequent scan reported no issues; JSON report contained an empty `results` array. This is a point-in-time known-vulnerability scan, not proof of absence of vulnerabilities or exploitability. Build plugins, JDK and container images are outside this SBOM scan's scope.
+
+```powershell
+.\mvnw.cmd org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom "-DincludeTestScope=true"
+osv-scanner scan source -L target/bom.json --format=json --output-file=target/osv-report.json
+```
+
+### Continuous integration
+
+Root workflow `.github/workflows/backend-ci.yml` runs on pushes to main and pull requests matching backend or workflow paths. Two independent Ubuntu jobs use Temurin 17 and Maven caching:
+
+| Job | Responsibility | Timeout |
+| --- | --- | --- |
+| `build-and-test` | Maven clean verify; upload Surefire XML reports | 30 minutes |
+| `dependency-security` | Generate CycloneDX SBOM; download pinned OSV-Scanner 2.7.1 Linux binary, verify SHA-256, scan and upload JSON/XML reports | 20 minutes |
+
+Workflow uses read-only contents permissions, commit-SHA-pinned actions and disabled persisted checkout credentials. Reports are uploaded when not cancelled, with seven-day retention and warnings for missing artifacts. Scanner nonzero exit fails the security job. Remote execution is pending; branch protection has not been verified. No deployment automation is introduced. Periodic scans independent of code changes are not configured.
 
 ## 8. Mobile integration guidelines (planned)
 
@@ -262,8 +290,11 @@ During logout, prevent new refresh operations and coordinate any in-flight refre
 | Logout API | 595 |
 | Sensitive data hardening | 600 |
 | Current User API | 611 |
+| Security hardening | 640 |
 
-The final reported local baseline is **611 tests, zero failures, zero errors, zero skipped, 56 test classes**. This is the backend-wide test count, not an authentication coverage percentage. One additional Java file (`MutableClock`) supports deterministic expiry tests. Logout contributes 51 executions: 17 unit, 10 PostgreSQL integration, 5 concurrency and 19 API integration tests. The five concurrency tests passed three consecutive runs. Five additional unit tests cover sensitive record redaction. Current User adds four service unit tests and seven real-JWT PostgreSQL/MockMvc integration tests covering mapping, repository failure propagation, exact response fields, cache headers, statelessness, user isolation, profile freshness and missing, expired, malformed or deleted-user authentication.
+The final reported local baseline is **640 tests, zero failures, zero errors, zero skipped, 57 test classes**. This is the backend-wide test count, not an authentication coverage percentage. One additional Java file (`MutableClock`) supports deterministic expiry tests. Logout contributes 51 executions: 17 unit, 10 PostgreSQL integration, 5 concurrency and 19 API integration tests. The five concurrency tests passed three consecutive runs. Five additional unit tests cover sensitive record redaction. Current User adds four service unit tests and seven real-JWT PostgreSQL/MockMvc integration tests covering mapping, repository failure propagation, exact response fields, cache headers, statelessness, user isolation, profile freshness and missing, expired, malformed or deleted-user authentication.
+
+M2.5.6 adds 28 parameterized integration executions (four non-string JSON types across seven fields) and one verification-token redaction unit test. The integration tests distinguish deserialization failure from business validation and verify no email sender interaction.
 
 Real PostgreSQL integration tests verify constraints, rollback, recovery, session isolation and concurrency. Lock contention is observed using `pg_blocking_pids()` with bounded waits. MockMvc tests exercise real security and controller behavior; selected external email operations are mocked. The corrected numeric JSON fixture is canonical Base64URL if coerced to a string, so a format validator alone cannot mask the deserialization regression.
 
@@ -273,7 +304,7 @@ Run locally on Windows with Docker Desktop running:
 .\mvnw.cmd clean verify
 ```
 
-The user reported 600 passing executions, JAR creation and CI/CD success for M2.5.4. For M2.5.5, the user reported 611 passing executions and 56 test classes; final Maven build status, packaging, Git checks and CI/CD are not yet confirmed.
+The user reported 600 passing executions, JAR creation and CI/CD success for M2.5.4. For M2.5.5, the user reported 611 passing executions, 56 test classes and CI success. For M2.5.6, the user reported 640 passing executions, 57 Surefire XML reports and JAR creation (67,613,423 bytes); the final Maven BUILD SUCCESS line was not supplied. Remote CI for the new workflow remains pending.
 
 ## 10. Known limitations and release backlog
 
@@ -281,14 +312,16 @@ The user reported 600 passing executions, JAR creation and CI/CD success for M2.
 | --- | --- | --- |
 | SEC-04 | Replace localhost verification URL with configured deployment/mobile deep-link flow | Before deployment |
 | SEC-05 | Authentication endpoint rate limiting and abuse protection | Before public beta |
-| SEC-06 | Review strict JSON types on other authentication DTOs | Before public beta |
 | SEC-07 | Decide email enumeration policy for registration | Product review |
 | SEC-08 | Standardize framework-generated error envelopes | Post-MVP backlog |
+| SEC-11 | Verify hardened workflow execution and consider branch protection | Milestone closure |
+| SEC-13/14 | Smoke-test Actuator and framework error disclosure policies | Before deployment |
+| SEC-15 | Production environment, TLS, logging and container configuration | Before deployment |
 
 Google authentication, password recovery, mobile integration and session-management UI are not delivered by this milestone. Token cleanup/retention and last-used tracking require separate decisions; consumed tokens must remain available while reuse detection depends on them. Existing access JWTs are not immediately invalidated by logout. Email delivery after commit is not a durable retry/outbox system.
 
-The source review and automated tests do not establish production readiness, penetration-test results, dependency vulnerability clearance, code coverage percentage or performance at scale. These must not be claimed without separate evidence.
+SEC-06 and SEC-09 were addressed by strict deserialization and redaction; SEC-10 was addressed by the dependency update and clean rescan; SEC-12 was addressed by the local JDK update. Real Resend delivery after the dependency update and Git history secret scanning remain unverified. The source review and automated tests do not establish production readiness, penetration-test results, comprehensive vulnerability clearance, code coverage percentage or performance at scale. These must not be claimed without separate evidence.
 
 ## 11. Source and verification basis
 
-This document reflects the supplied backend source archive, the Step 11.B.1 redaction patch, M2.5.5 Step 02–04 source patches and subsequent reported Maven/Git results. It documents current behavior and explicitly distinguishes proposed mobile guidance and release backlog. Update this document whenever authentication contracts, token lifetimes, transaction boundaries or security guarantees change.
+This document reflects the supplied backend source archive, the Step 11.B.1 redaction patch, M2.5.5 Step 02–04 source patches and M2.5.6 Step 02, POM, configuration and CI workflow patches, original and remediated OSV reports, and subsequent reported Maven/Git results. It documents current behavior and explicitly distinguishes proposed mobile guidance and release backlog. Update this document whenever authentication contracts, token lifetimes, transaction boundaries or security guarantees change.

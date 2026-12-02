@@ -1,0 +1,12 @@
+package com.ping.backend.exception;
+
+public enum FriendRequestFailureReason {
+    SELF_REQUEST,
+    ACTOR_NOT_ELIGIBLE,
+    TARGET_UNAVAILABLE,
+    ALREADY_FRIENDS,
+    PENDING_REQUEST_EXISTS,
+    DECLINE_COOLDOWN_ACTIVE,
+    REQUEST_NOT_ACCESSIBLE,
+    REQUEST_NOT_PENDING
+}

@@ -5,6 +5,7 @@ import com.ping.backend.entity.UserPair;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -13,6 +14,8 @@ public interface FriendshipQueries {
     Optional<Friendship> findActiveByPair(UserPair pair);
 
     boolean existsActiveByPair(UserPair pair);
+
+    boolean existsCreatedAtOrAfter(UserPair pair, Instant threshold);
 
     Slice<Friendship> findActiveForUser(
             UUID userId,

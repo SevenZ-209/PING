@@ -297,6 +297,122 @@ class FriendshipRepositoryIntegrationTest {
     }
 
     @Test
+    void existsCreatedAtOrAfter_creationBeforeThresholdDoesNotMatch() {
+        UUID firstUserId = createUser();
+        UUID secondUserId = createUser();
+        persistFriendship(Friendship.create(
+                UUID.randomUUID(),
+                firstUserId,
+                secondUserId,
+                CREATED_AT
+        ));
+
+        assertThat(inTransaction(() ->
+                friendshipRepository.existsCreatedAtOrAfter(
+                        UserPair.of(firstUserId, secondUserId),
+                        LATER
+                )
+        )).isFalse();
+    }
+
+    @Test
+    void existsCreatedAtOrAfter_creationExactlyAtThresholdMatches() {
+        UUID firstUserId = createUser();
+        UUID secondUserId = createUser();
+        persistFriendship(Friendship.create(
+                UUID.randomUUID(),
+                firstUserId,
+                secondUserId,
+                LATER
+        ));
+
+        inTransaction(() -> {
+            Session session = entityManager.unwrap(Session.class);
+            assertThat(session.getStatistics().getEntityCount()).isZero();
+            assertThat(friendshipRepository.existsCreatedAtOrAfter(
+                        UserPair.of(firstUserId, secondUserId),
+                        LATER
+            )).isTrue();
+            assertThat(session.getStatistics().getEntityCount()).isZero();
+        });
+    }
+
+    @Test
+    void existsCreatedAtOrAfter_creationAfterThresholdMatches() {
+        UUID firstUserId = createUser();
+        UUID secondUserId = createUser();
+        persistFriendship(Friendship.create(
+                UUID.randomUUID(),
+                firstUserId,
+                secondUserId,
+                LATER.plusSeconds(1)
+        ));
+
+        assertThat(inTransaction(() ->
+                friendshipRepository.existsCreatedAtOrAfter(
+                        UserPair.of(firstUserId, secondUserId),
+                        LATER
+                )
+        )).isTrue();
+    }
+
+    @Test
+    void existsCreatedAtOrAfter_includesEndedFriendship() {
+        UUID firstUserId = createUser();
+        UUID secondUserId = createUser();
+        Friendship ended = Friendship.create(
+                UUID.randomUUID(),
+                firstUserId,
+                secondUserId,
+                CREATED_AT
+        );
+        ended.end(firstUserId, FriendshipEndReason.UNFRIENDED, LATER);
+        persistFriendship(ended);
+
+        assertThat(inTransaction(() ->
+                friendshipRepository.existsCreatedAtOrAfter(
+                        UserPair.of(firstUserId, secondUserId),
+                        CREATED_AT
+                )
+        )).isTrue();
+    }
+
+    @Test
+    void existsCreatedAtOrAfter_excludesUnrelatedPairAndRemainsScalar() {
+        UUID firstUserId = createUser();
+        UUID secondUserId = createUser();
+        persistFriendship(Friendship.create(
+                UUID.randomUUID(),
+                createUser(),
+                createUser(),
+                LATER
+        ));
+
+        inTransaction(() -> {
+            Session session = entityManager.unwrap(Session.class);
+            assertThat(session.getStatistics().getEntityCount()).isZero();
+            assertThat(friendshipRepository.existsCreatedAtOrAfter(
+                    UserPair.of(firstUserId, secondUserId),
+                    CREATED_AT
+            )).isFalse();
+            assertThat(session.getStatistics().getEntityCount()).isZero();
+        });
+    }
+
+    @Test
+    void existsCreatedAtOrAfter_rejectsRequiredNullArguments() {
+        UserPair pair = UserPair.of(UUID.randomUUID(), UUID.randomUUID());
+
+        assertThatThrownBy(() ->
+                friendshipRepository.existsCreatedAtOrAfter(null, CREATED_AT)
+        ).isInstanceOf(NullPointerException.class);
+
+        assertThatThrownBy(() ->
+                friendshipRepository.existsCreatedAtOrAfter(pair, null)
+        ).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
     void findActiveForUser_includesBothPairPositionsAndExcludesHistory() {
         UUID centralUserId = createUser(UUID.fromString(
                 "80000000-0000-0000-0000-000000000010"

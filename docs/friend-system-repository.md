@@ -56,10 +56,11 @@ List queries require a non-null paged `Pageable` with no caller-provided sort. O
 - `persist` inserts a newly constructed friendship with its assigned UUID.
 - `findActiveByPair` accepts a canonical `UserPair` and returns only the lifecycle row whose `endedAt` is null.
 - `existsActiveByPair` performs a scalar existence query and does not load a managed friendship.
+- `existsCreatedAtOrAfter` performs a bounded scalar existence query for the canonical pair and an inclusive creation threshold. It includes both active and ended lifecycle rows and does not load a managed friendship.
 - `findActiveForUser` matches either canonical pair position, excludes historical rows, and uses fixed `createdAt DESC, id ASC` ordering with the same `Slice` pagination contract as friend-request lists.
 - `countActiveForUser` counts active friendships across both canonical pair positions. It does not apply future privacy or authorization filtering.
 
-Historical friendship lookup remains deferred. An ended lifecycle and a new active lifecycle may coexist for the same pair; active queries select only the current row.
+General historical friendship retrieval remains deferred. The narrow `existsCreatedAtOrAfter` contract exists only to determine whether a friendship lifecycle supersedes a directional decline cooldown. An ended lifecycle and a new active lifecycle may coexist for the same pair; active queries select only the current row.
 
 ## UserBlockRepository Contracts
 
@@ -87,10 +88,12 @@ Step 04 repository test breakdown:
 - `FriendRequestRepositoryIntegrationTest`: 18 tests.
 - `FriendshipRepositoryIntegrationTest`: 17 tests.
 - `UserBlockRepositoryIntegrationTest`: 15 tests.
-- Total repository integration coverage: 63 tests, with zero failures, errors, or skipped tests.
+- Total Step 04 repository integration coverage: 63 tests.
 
-Step 04 finalization completed a Maven Wrapper `clean verify` against disposable PostgreSQL Testcontainers: 960 tests passed across 70 Surefire XML reports, with zero failures, errors, or skipped tests. The build produced the Spring Boot executable `backend-0.0.1-SNAPSHOT.jar` at 67,654,041 bytes (64.520 MiB), SHA-256 `a48adc5ffae5dc0398b47d045109891585cf3136b582d79fd06dd22e3dfc28b1`. Remote CI verification is pending at commit time.
+Step 05.D adds six scalar friendship-history query tests to `FriendshipRepositoryIntegrationTest`, bringing current repository integration coverage to 69 tests. These six tests passed in targeted Step 05 verification with zero failures, errors, or skipped tests.
+
+Step 04 finalization completed a Maven Wrapper `clean verify` against disposable PostgreSQL Testcontainers: 960 tests passed across 70 Surefire XML reports, with zero failures, errors, or skipped tests. The build produced the Spring Boot executable `backend-0.0.1-SNAPSHOT.jar` at 67,654,041 bytes (64.520 MiB), SHA-256 `a48adc5ffae5dc0398b47d045109891585cf3136b582d79fd06dd22e3dfc28b1`. This is historical evidence for the committed Step 04 baseline; it does not verify the pending Step 05 working tree.
 
 ## Deferred Scope
 
-Historical friendship queries, service workflows, authorization, unblock idempotency, advisory locking, controllers, API DTOs, third-party friend-list visibility, public pagination contracts, filtered count semantics, and cooldown policy remain deferred. Query performance and PostgreSQL planner behavior have not been measured. The blocked-user list has no dedicated index matching its complete filter and ordering. Remote CI verification remains pending until the final commit is pushed and its exact workflow run completes.
+General historical friendship retrieval, remaining service workflows, authorization integration, unblock idempotency, controllers, API DTOs, third-party friend-list visibility, public pagination contracts, and filtered count semantics remain deferred. Query performance and PostgreSQL planner behavior have not been measured. The blocked-user list has no dedicated index matching its complete filter and ordering. The Step 04 full-regression result remains the latest full-suite evidence; the pending Step 05 working tree has only targeted verification. Remote CI for Step 05 remains pending until a final commit is pushed and its exact workflow run completes.

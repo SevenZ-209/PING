@@ -14,6 +14,7 @@ import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.SliceImpl;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -55,6 +56,32 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
 
         query.select(cb.literal(1))
                 .where(activePairPredicate(cb, friendship, pair));
+
+        return entityManager.createQuery(query)
+                .setMaxResults(1)
+                .getSingleResultOrNull() != null;
+    }
+
+    @Override
+    public boolean existsCreatedAtOrAfter(
+            UserPair pair,
+            Instant threshold
+    ) {
+        Objects.requireNonNull(pair, "pair is required");
+        Objects.requireNonNull(threshold, "threshold is required");
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Integer> query = cb.createQuery(Integer.class);
+        Root<Friendship> friendship = query.from(Friendship.class);
+
+        query.select(cb.literal(1))
+                .where(cb.and(
+                        pairPredicate(cb, friendship, pair),
+                        cb.greaterThanOrEqualTo(
+                                friendship.get("createdAt"),
+                                threshold
+                        )
+                ));
 
         return entityManager.createQuery(query)
                 .setMaxResults(1)
@@ -113,9 +140,19 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
             UserPair pair
     ) {
         return cb.and(
-                cb.equal(friendship.get("userLowId"), pair.lowId()),
-                cb.equal(friendship.get("userHighId"), pair.highId()),
+                pairPredicate(cb, friendship, pair),
                 cb.isNull(friendship.get("endedAt"))
+        );
+    }
+
+    private Predicate pairPredicate(
+            CriteriaBuilder cb,
+            Root<Friendship> friendship,
+            UserPair pair
+    ) {
+        return cb.and(
+                cb.equal(friendship.get("userLowId"), pair.lowId()),
+                cb.equal(friendship.get("userHighId"), pair.highId())
         );
     }
 

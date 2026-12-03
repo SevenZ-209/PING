@@ -22,5 +22,21 @@ public interface FriendshipQueries {
             Pageable pageable
     );
 
+    Slice<UUID> findActiveFriendUserIdsWithProfile(
+            UUID ownerId,
+            Pageable pageable
+    );
+
+    Slice<UUID> findVisibleActiveFriendUserIds(
+            UUID ownerId,
+            UUID viewerId,
+            Pageable pageable
+    );
+
+    long countVisibleActiveFriendUserIds(
+            UUID ownerId,
+            UUID viewerId
+    );
+
     long countActiveForUser(UUID userId);
 }

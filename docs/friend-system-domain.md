@@ -103,9 +103,9 @@ Repository queries, service workflows, authorization,
 transaction orchestration, and advisory locking remain
 outside the completed domain-layer scope.
 
-## Current Implementation Status
+## Current Cross-Layer Status
 
-Implemented through Step 03.J:
+The domain layer completed Step 03.J with:
 
 - `FriendRequestStatus`
 - `FriendshipEndReason`
@@ -124,6 +124,4 @@ Implemented through Step 03.J:
 - Domain unit tests for `UserBlock`
 - PostgreSQL JPA persistence integration coverage for all friend-domain entities
 
-Not implemented yet:
-
-- Friend-system repositories, services, controllers, DTOs, and advisory-lock infrastructure
+Subsequent completed layers preserve these domain contracts. Friend-system repositories completed Step 04, and the advisory-lock infrastructure plus Send, Accept, Decline, and Cancel workflows completed Step 05. Steps 06.C-G complete Unfriend, Block, Unblock, owner and third-party friend queries, privacy-aware counts, visibility updates, and their PostgreSQL concurrency verification without changing domain entities. Controllers, public DTOs, and authenticated-principal integration remain unimplemented.

@@ -11,7 +11,7 @@ This document records the approved repository decisions for M2.6 and the initial
 - **RP-03:** Internal MVP list queries use `Slice` and `Pageable`.
 - **RP-04:** List queries define fixed deterministic ordering with UUID tie-breakers.
 - **RP-05:** Unused historical friendship queries remain deferred.
-- **RP-06:** Privacy filtering occurs in the database before pagination; third-party visibility semantics remain deferred.
+- **RP-06:** Privacy filtering occurs in the database before pagination; service authorization decides whether a third-party list or count may be requested.
 - **RP-07:** Complex queries use Criteria API first. PostgreSQL-specific optimization requires measured justification.
 
 ## Persistence and Transactions
@@ -31,6 +31,7 @@ The tested same-transaction block recreation sequence flushes the removal and th
 - `findById`, `existsById`, and `findAllById` are inherited.
 - `findByUsername` performs exact stored-value lookup and returns an optional profile.
 - `existsByUsername` performs exact stored-value existence checking.
+- `findByIdForUpdate` loads one profile using `PESSIMISTIC_WRITE` for serialized visibility updates.
 - `persist` inserts a newly constructed profile with its assigned shared primary key.
 
 The repository does not normalize, lowercase, trim, or remove an `@` prefix. Input normalization and uniqueness-conflict mapping belong to future services. `findAllById` does not define result ordering; callers must map results by user ID when correlating batch data.
@@ -58,6 +59,9 @@ List queries require a non-null paged `Pageable` with no caller-provided sort. O
 - `existsActiveByPair` performs a scalar existence query and does not load a managed friendship.
 - `existsCreatedAtOrAfter` performs a bounded scalar existence query for the canonical pair and an inclusive creation threshold. It includes both active and ended lifecycle rows and does not load a managed friendship.
 - `findActiveForUser` matches either canonical pair position, excludes historical rows, and uses fixed `createdAt DESC, id ASC` ordering with the same `Slice` pagination contract as friend-request lists.
+- `findActiveFriendUserIdsWithProfile` is the internal own-list primitive. It uses Criteria API to project the other participant UUID from either canonical position, restricts rows to active friendships, joins the corresponding `UserProfile` before pagination, and preserves `createdAt DESC, friendship id ASC` ordering. It loads no managed `Friendship`, performs no Java-side member filtering, and uses the shared `pageSize + 1` `Slice` contract without a count query.
+- `findVisibleActiveFriendUserIds` is the authorized third-party primitive. It applies profile existence and either-direction viewer-member block filtering in PostgreSQL before pagination, while retaining the viewer's own active member row. It returns the same scalar UUID projection and deterministic `Slice` ordering without a count query.
+- `countVisibleActiveFriendUserIds` applies the same profile and viewer-member visibility predicate in a scalar count query. It is called only after service-layer count authorization.
 - `countActiveForUser` counts active friendships across both canonical pair positions. It does not apply future privacy or authorization filtering.
 
 General historical friendship retrieval remains deferred. The narrow `existsCreatedAtOrAfter` contract exists only to determine whether a friendship lifecycle supersedes a directional decline cooldown. An ended lifecycle and a new active lifecycle may coexist for the same pair; active queries select only the current row.
@@ -72,11 +76,11 @@ General historical friendship retrieval remains deferred. The narrow `existsCrea
 - `findBlockedUserIds` projects only outgoing `blockedId` values for one blocker. It excludes incoming and unrelated rows and uses fixed `createdAt DESC, blockedId ASC` ordering with the shared `Slice` pagination contract.
 - Directional removal loads the exact embedded identity and calls inherited `delete` in the caller-owned transaction. Removing `A -> B` does not remove `B -> A`.
 
-Bulk or bilateral deletion is intentionally absent. Future unblock idempotency, actor authorization, and application-level validation remain service decisions.
+Bulk or bilateral deletion is intentionally absent. Step 06.D implements exact-direction idempotent Unblock; repositories still do not decide actor authorization or application-level validation.
 
 ## Query and Index Alignment
 
-Profile queries are semantically aligned with `pk_user_profiles` and `uq_user_profiles_username`. Friend-request queries are semantically aligned with the primary key, pending-pair uniqueness, pending incoming/outgoing, and directional decline indexes. Friendship queries are semantically aligned with the active-pair partial unique index, pair-history index, and active-user indexes. Exact and outgoing block queries align with the leading blocker columns of `pk_user_blocks`; reverse-direction lookup has `idx_user_blocks_blocked_id`. No dedicated index currently matches the complete blocked-list ordering. Actual PostgreSQL planner usage has not been measured, and no `EXPLAIN` execution-plan or SQL query-count performance claim is made. Derived Spring Data methods are sufficient for the current profile queries; friend-request, friendship, and user-block queries use Criteria API for scalar projections or existence checks, grouped predicates, filtering, fixed ordering, and pagination.
+Profile queries are semantically aligned with `pk_user_profiles` and `uq_user_profiles_username`. Friend-request queries are semantically aligned with the primary key, pending-pair uniqueness, pending incoming/outgoing, and directional decline indexes. Friendship queries are semantically aligned with the active-pair partial unique index, pair-history index, and active-user indexes. Exact and outgoing block queries align with the leading blocker columns of `pk_user_blocks`; reverse-direction lookup has `idx_user_blocks_blocked_id`. No dedicated index currently matches the complete blocked-list ordering. Actual PostgreSQL planner usage and latency have not been measured, and no `EXPLAIN` execution-plan claim is made. Derived Spring Data methods are sufficient for the current profile queries; friend-request, friendship, and user-block queries use Criteria API for scalar projections or existence checks, grouped predicates, filtering, fixed ordering, and pagination.
 
 ## Verification
 
@@ -92,8 +96,24 @@ Step 04 repository test breakdown:
 
 Step 05.D adds six scalar friendship-history query tests to `FriendshipRepositoryIntegrationTest`, bringing current repository integration coverage to 69 tests. These six tests passed in targeted Step 05 verification with zero failures, errors, or skipped tests.
 
-Step 04 finalization completed a Maven Wrapper `clean verify` against disposable PostgreSQL Testcontainers: 960 tests passed across 70 Surefire XML reports, with zero failures, errors, or skipped tests. The build produced the Spring Boot executable `backend-0.0.1-SNAPSHOT.jar` at 67,654,041 bytes (64.520 MiB), SHA-256 `a48adc5ffae5dc0398b47d045109891585cf3136b582d79fd06dd22e3dfc28b1`. This is historical evidence for the committed Step 04 baseline; it does not verify the pending Step 05 working tree.
+Step 06.E adds six repository tests for `findActiveFriendUserIdsWithProfile`, bringing `FriendshipRepositoryIntegrationTest` to 29 tests. Coverage verifies both canonical positions, other-participant scalar projection, active/history/unrelated selection, database-side missing-profile filtering before page boundaries, independent timestamp and UUID ordering, exact and empty slices, defensive pagination, and absence of managed `Friendship` loading. The complete Step 06.E targeted set passed 45 tests: 29 repository integration, 8 query-service unit, and 8 PostgreSQL query-service integration tests, with zero failures, errors, or skipped tests.
 
-## Deferred Scope
+Query-service integration measurements observed five prepared statements for a non-empty own-friend page and four for a non-empty own-blocked-user page. Each count remained constant between page sizes 1 and 6 because users and profiles are enriched in batch. PostgreSQL reported `repeatable read` and `transaction_read_only = on` during both selection queries when the service methods created their entry transactions. These measurements do not establish production performance or planner behavior.
 
-General historical friendship retrieval, remaining service workflows, authorization integration, unblock idempotency, controllers, API DTOs, third-party friend-list visibility, public pagination contracts, and filtered count semantics remain deferred. Query performance and PostgreSQL planner behavior have not been measured. The blocked-user list has no dedicated index matching its complete filter and ordering. The Step 04 full-regression result remains the latest full-suite evidence; the pending Step 05 working tree has only targeted verification. Remote CI for Step 05 remains pending until a final commit is pushed and its exact workflow run completes.
+Step 06.F adds four privacy repository tests, bringing `FriendshipRepositoryIntegrationTest` to 33 tests. The new coverage verifies both canonical positions, active/history/unrelated selection, profile and bilateral-block filtering before pagination, viewer self-membership, deterministic slice boundaries, list/count predicate consistency, actual zero, and defensive pagination. A `PUBLIC` third-party list measured eight prepared statements at both page sizes 1 and 6, confirming bounded batch enrichment and no implicit list count query.
+
+The complete Step 06.F targeted set passed 117 tests: 33 friendship repository, 13 profile repository, 14 query-service unit, 8 existing query integration, 8 privacy integration, 17 facade unit, and 24 transaction-worker unit tests. PostgreSQL observed read-only `REPEATABLE_READ` for privacy queries and `READ_COMMITTED` for visibility updates. Incompatible caller transactions were rejected, and committed visibility/no-op timestamp behavior was independently verified.
+
+Step 06.G adds deterministic concurrency coverage that pauses the query service after the concrete production `FriendshipQueriesImpl` Criteria selection and before batch enrichment. A transaction-scoped `EntityManager` proxy delegates to the real database-side visibility query; no test-only SQL substitutes for production selection. Concurrent profile and owner-visibility updates verify one `REPEATABLE_READ` snapshot across authorization, selection, and enrichment. Cross-service mutation tests additionally verify post-lock state re-reads and canonical advisory-lock serialization.
+
+Final Step 06 Maven Wrapper `clean verify` passed 1,213 tests across 86 Surefire XML reports with zero failures, errors, or skipped tests. It produced `backend-0.0.1-SNAPSHOT.jar` at 67,690,745 bytes (64.555 MiB), SHA-256 `784b8b635f5dc10a27e868d493ff3365d39d26dd2f062767bf2b48ab297d6a40`. Remote CI remained pending at commit time.
+
+Step 04 finalization completed a Maven Wrapper `clean verify` against disposable PostgreSQL Testcontainers: 960 tests passed across 70 Surefire XML reports, with zero failures, errors, or skipped tests. The build produced the Spring Boot executable `backend-0.0.1-SNAPSHOT.jar` at 67,654,041 bytes (64.520 MiB), SHA-256 `a48adc5ffae5dc0398b47d045109891585cf3136b582d79fd06dd22e3dfc28b1`. This remains historical evidence for the committed Step 04 baseline; Step 05 was subsequently verified separately.
+
+## Subsequent Layer Status and Deferred Scope
+
+Step 05 completed the advisory-lock infrastructure and the Send, Accept, Decline, and Cancel workflows without changing the approved repository architecture. Its final local regression passed 1,095 tests across 78 Surefire XML reports with zero failures, errors, or skipped tests, and both remote CI jobs succeeded for the committed Step 05 revision. This preserves the earlier Step 04 verification evidence rather than replacing it.
+
+Steps 06.C-D use the mutation repository contracts. Step 06.E adds owner-facing lists. Step 06.F adds database-filtered third-party list/count queries and the pessimistic profile lookup used by visibility updates. Step 06.G verifies synchronized snapshot reads and cross-service mutation races against PostgreSQL. Query methods enforce a local transaction compatibility check so `REQUIRED` cannot silently join weaker or writable caller transactions.
+
+General historical friendship retrieval, controllers, API DTOs, authenticated-principal integration, and public pagination contracts remain deferred. The deterministic concurrency suite covers selected pairwise interleavings, not every multi-pair workload or deadlock topology. An older authorized snapshot may finish after a new privacy restriction commits, while new transactions observe the restriction. PostgreSQL planner behavior and production latency have not been measured. The blocked-user list has no dedicated index matching its complete filter and ordering.

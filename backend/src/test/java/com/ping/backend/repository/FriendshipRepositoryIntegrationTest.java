@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -564,6 +565,375 @@ class FriendshipRepositoryIntegrationTest {
     }
 
     @Test
+    void findActiveFriendUserIdsWithProfile_projectsBothPairPositions() {
+        UUID ownerId = createUser(UUID.fromString(
+                "80000000-0000-0000-0000-000000000030"
+        ));
+        UUID lowerFriendId = createUser(UUID.fromString(
+                "00000000-0000-0000-0000-000000000030"
+        ));
+        UUID higherFriendId = createUser(UUID.fromString(
+                "f0000000-0000-0000-0000-000000000030"
+        ));
+        createProfile(lowerFriendId, "lower_friend");
+        createProfile(higherFriendId, "higher_friend");
+        persistFriendship(Friendship.create(
+                uuid(31), lowerFriendId, ownerId, CREATED_AT
+        ));
+        persistFriendship(Friendship.create(
+                uuid(32), ownerId, higherFriendId, LATER
+        ));
+
+        Slice<UUID> result = activeFriendIdPage(ownerId, 0, 10);
+
+        assertThat(result.getContent())
+                .containsExactly(higherFriendId, lowerFriendId)
+                .doesNotContain(ownerId);
+        assertThat(result.hasNext()).isFalse();
+    }
+
+    @Test
+    void findActiveFriendUserIdsWithProfile_filtersBeforePagination() {
+        UUID ownerId = createUser();
+        UUID newestWithoutProfile = createUser();
+        UUID newestWithProfile = createUser();
+        UUID middleWithoutProfile = createUser();
+        UUID middleWithProfile = createUser();
+        UUID oldestWithProfile = createUser();
+        createProfile(newestWithProfile, "newest_profile");
+        createProfile(middleWithProfile, "middle_profile");
+        createProfile(oldestWithProfile, "oldest_profile");
+        persistFriendship(Friendship.create(
+                uuid(41), ownerId, newestWithoutProfile,
+                CREATED_AT.plusSeconds(5)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(42), ownerId, newestWithProfile,
+                CREATED_AT.plusSeconds(4)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(43), ownerId, middleWithoutProfile,
+                CREATED_AT.plusSeconds(3)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(44), ownerId, middleWithProfile,
+                CREATED_AT.plusSeconds(2)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(45), ownerId, oldestWithProfile,
+                CREATED_AT.plusSeconds(1)
+        ));
+
+        Slice<UUID> first = activeFriendIdPage(ownerId, 0, 2);
+        Slice<UUID> second = activeFriendIdPage(ownerId, 1, 2);
+
+        assertThat(first.getContent())
+                .containsExactly(newestWithProfile, middleWithProfile);
+        assertThat(first.hasNext()).isTrue();
+        assertThat(second.getContent()).containsExactly(oldestWithProfile);
+        assertThat(second.hasNext()).isFalse();
+    }
+
+    @Test
+    void findActiveFriendUserIdsWithProfile_excludesHistoryAndUnrelatedRows() {
+        UUID ownerId = createUser();
+        UUID activeFriendId = createUser();
+        UUID historicalFriendId = createUser();
+        UUID unrelatedFirstId = createUser();
+        UUID unrelatedSecondId = createUser();
+        createProfile(activeFriendId, "active_profile");
+        createProfile(historicalFriendId, "historical_profile");
+        createProfile(unrelatedFirstId, "unrelated_first");
+        createProfile(unrelatedSecondId, "unrelated_second");
+        persistFriendship(Friendship.create(
+                uuid(51), ownerId, activeFriendId, CREATED_AT
+        ));
+        Friendship historical = Friendship.create(
+                uuid(52), ownerId, historicalFriendId, LATER
+        );
+        historical.end(ownerId, FriendshipEndReason.UNFRIENDED,
+                LATER.plusSeconds(1));
+        persistFriendship(historical);
+        persistFriendship(Friendship.create(
+                uuid(53), unrelatedFirstId, unrelatedSecondId, LATER
+        ));
+
+        Slice<UUID> result = activeFriendIdPage(ownerId, 0, 10);
+
+        assertThat(result.getContent()).containsExactly(activeFriendId);
+    }
+
+    @Test
+    void findActiveFriendUserIdsWithProfile_ordersByTimestampThenId() {
+        UUID ownerId = createUser();
+        UUID oldestFriendId = createUser();
+        UUID tiedFirstFriendId = createUser();
+        UUID tiedSecondFriendId = createUser();
+        createProfile(oldestFriendId, "oldest_friend");
+        createProfile(tiedFirstFriendId, "tied_first");
+        createProfile(tiedSecondFriendId, "tied_second");
+        persistFriendship(Friendship.create(
+                uuid(60), ownerId, oldestFriendId, CREATED_AT
+        ));
+        persistFriendship(Friendship.create(
+                uuid(61), ownerId, tiedFirstFriendId, LATER
+        ));
+        persistFriendship(Friendship.create(
+                uuid(62), ownerId, tiedSecondFriendId, LATER
+        ));
+
+        Slice<UUID> result = activeFriendIdPage(ownerId, 0, 10);
+
+        assertThat(result.getContent()).containsExactly(
+                tiedFirstFriendId,
+                tiedSecondFriendId,
+                oldestFriendId
+        );
+    }
+
+    @Test
+    void findActiveFriendUserIdsWithProfile_exactEmptyAndScalarBehavior() {
+        UUID ownerId = createUser();
+        UUID firstFriendId = createUser();
+        UUID secondFriendId = createUser();
+        createProfile(firstFriendId, "scalar_first");
+        createProfile(secondFriendId, "scalar_second");
+        persistFriendship(Friendship.create(
+                uuid(71), ownerId, firstFriendId, CREATED_AT
+        ));
+        persistFriendship(Friendship.create(
+                uuid(72), ownerId, secondFriendId, CREATED_AT
+        ));
+
+        inTransaction(() -> {
+            Session session = entityManager.unwrap(Session.class);
+            assertThat(session.getStatistics().getEntityCount()).isZero();
+            Slice<UUID> exact = friendshipRepository
+                    .findActiveFriendUserIdsWithProfile(
+                            ownerId,
+                            PageRequest.of(0, 2)
+                    );
+            assertThat(exact.getContent())
+                    .containsExactly(firstFriendId, secondFriendId);
+            assertThat(exact.hasNext()).isFalse();
+            assertThat(session.getStatistics().getEntityCount()).isZero();
+        });
+
+        Slice<UUID> empty = activeFriendIdPage(createUser(), 0, 2);
+        assertThat(empty).isEmpty();
+        assertThat(empty.hasNext()).isFalse();
+    }
+
+    @Test
+    void findActiveFriendUserIdsWithProfile_rejectsUnsupportedPagination() {
+        UUID ownerId = createUser();
+
+        assertThatThrownBy(() -> friendshipRepository
+                .findActiveFriendUserIdsWithProfile(ownerId, null))
+                .isInstanceOf(NullPointerException.class);
+        assertInvalidFriendIdPagination(ownerId, Pageable.unpaged());
+        assertInvalidFriendIdPagination(ownerId, PageRequest.of(
+                0, 2, Sort.by("createdAt")
+        ));
+        assertInvalidFriendIdPagination(
+                ownerId,
+                new TestPageable(-1, 2)
+        );
+        assertInvalidFriendIdPagination(
+                ownerId,
+                new TestPageable(0, 0)
+        );
+        assertInvalidFriendIdPagination(
+                ownerId,
+                new TestPageable((long) Integer.MAX_VALUE + 1, 2)
+        );
+        assertInvalidFriendIdPagination(
+                ownerId,
+                new TestPageable(0, Integer.MAX_VALUE)
+        );
+    }
+
+    @Test
+    void visibleFriendIds_filterProfilesBlocksHistoryAndUnrelatedRows() {
+        UUID ownerId = createUser(UUID.fromString(
+                "80000000-0000-0000-0000-000000000100"
+        ));
+        UUID viewerId = createUser(UUID.fromString(
+                "00000000-0000-0000-0000-000000000100"
+        ));
+        UUID visibleId = createUser();
+        UUID viewerBlocksId = createUser();
+        UUID blocksViewerId = createUser();
+        UUID missingProfileId = createUser();
+        UUID historicalId = createUser();
+        createProfile(viewerId, "privacy_viewer");
+        createProfile(visibleId, "privacy_visible");
+        createProfile(viewerBlocksId, "privacy_outgoing");
+        createProfile(blocksViewerId, "privacy_incoming");
+        createProfile(historicalId, "privacy_history");
+        persistFriendship(Friendship.create(
+                uuid(101), ownerId, viewerId, LATER.plusSeconds(5)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(102), ownerId, visibleId, LATER.plusSeconds(4)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(103), ownerId, viewerBlocksId, LATER.plusSeconds(3)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(104), ownerId, blocksViewerId, LATER.plusSeconds(2)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(105), ownerId, missingProfileId, LATER.plusSeconds(1)
+        ));
+        Friendship historical = Friendship.create(
+                uuid(106), ownerId, historicalId, LATER
+        );
+        historical.end(ownerId, FriendshipEndReason.UNFRIENDED,
+                LATER.plusSeconds(10));
+        persistFriendship(historical);
+        persistFriendship(Friendship.create(
+                uuid(107), createUser(), createUser(), LATER
+        ));
+        insertBlock(viewerId, viewerBlocksId);
+        insertBlock(blocksViewerId, viewerId);
+
+        Slice<UUID> result = visibleFriendIdPage(
+                ownerId, viewerId, 0, 10
+        );
+
+        assertThat(result.getContent())
+                .containsExactly(viewerId, visibleId);
+        assertThat(result.hasNext()).isFalse();
+    }
+
+    @Test
+    void visibleFriendIds_filterBeforePaginationAndPreserveOrdering() {
+        UUID ownerId = createUser();
+        UUID viewerId = createUser();
+        UUID hiddenNewestId = createUser();
+        UUID firstVisibleId = createUser();
+        UUID hiddenMiddleId = createUser();
+        UUID tiedFirstId = createUser();
+        UUID tiedSecondId = createUser();
+        UUID oldestId = createUser();
+        createProfile(hiddenNewestId, "hidden_newest");
+        createProfile(firstVisibleId, "first_visible");
+        createProfile(hiddenMiddleId, "hidden_middle");
+        createProfile(tiedFirstId, "visible_tied_a");
+        createProfile(tiedSecondId, "visible_tied_b");
+        createProfile(oldestId, "visible_oldest");
+        insertBlock(viewerId, hiddenNewestId);
+        insertBlock(hiddenMiddleId, viewerId);
+        persistFriendship(Friendship.create(
+                uuid(110), ownerId, hiddenNewestId,
+                CREATED_AT.plusSeconds(5)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(115), ownerId, firstVisibleId,
+                CREATED_AT.plusSeconds(4)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(111), ownerId, hiddenMiddleId,
+                CREATED_AT.plusSeconds(3)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(112), ownerId, tiedFirstId,
+                CREATED_AT.plusSeconds(2)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(113), ownerId, tiedSecondId,
+                CREATED_AT.plusSeconds(2)
+        ));
+        persistFriendship(Friendship.create(
+                uuid(109), ownerId, oldestId,
+                CREATED_AT
+        ));
+
+        Slice<UUID> first = visibleFriendIdPage(
+                ownerId, viewerId, 0, 2
+        );
+        Slice<UUID> second = visibleFriendIdPage(
+                ownerId, viewerId, 1, 2
+        );
+
+        assertThat(first.getContent())
+                .containsExactly(firstVisibleId, tiedFirstId);
+        assertThat(first.hasNext()).isTrue();
+        assertThat(second.getContent())
+                .containsExactly(tiedSecondId, oldestId);
+        assertThat(second.hasNext()).isFalse();
+    }
+
+    @Test
+    void visibleFriendCount_matchesVisibleListAndCanBeZero() {
+        UUID ownerId = createUser();
+        UUID viewerId = createUser();
+        UUID visibleId = createUser();
+        UUID blockedId = createUser();
+        UUID missingProfileId = createUser();
+        createProfile(viewerId, "count_viewer");
+        createProfile(visibleId, "count_visible");
+        createProfile(blockedId, "count_blocked");
+        persistFriendship(Friendship.create(
+                uuid(121), ownerId, viewerId, LATER
+        ));
+        persistFriendship(Friendship.create(
+                uuid(122), ownerId, visibleId, LATER
+        ));
+        persistFriendship(Friendship.create(
+                uuid(123), ownerId, blockedId, LATER
+        ));
+        persistFriendship(Friendship.create(
+                uuid(124), ownerId, missingProfileId, LATER
+        ));
+        insertBlock(blockedId, viewerId);
+
+        Slice<UUID> visible = visibleFriendIdPage(
+                ownerId, viewerId, 0, 10
+        );
+        long count = inTransaction(() -> friendshipRepository
+                .countVisibleActiveFriendUserIds(ownerId, viewerId));
+        UUID emptyOwnerId = createUser();
+
+        assertThat(count).isEqualTo(visible.getNumberOfElements());
+        assertThat(count).isEqualTo(2L);
+        assertThat(inTransaction(() -> friendshipRepository
+                .countVisibleActiveFriendUserIds(
+                        emptyOwnerId,
+                        viewerId
+                ))).isZero();
+    }
+
+    @Test
+    void visibleFriendQueries_rejectRequiredNullAndInvalidPagination() {
+        UUID ownerId = createUser();
+        UUID viewerId = createUser();
+
+        assertThatThrownBy(() -> friendshipRepository
+                .findVisibleActiveFriendUserIds(
+                        null, viewerId, PageRequest.of(0, 2)
+                )).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> friendshipRepository
+                .findVisibleActiveFriendUserIds(
+                        ownerId, null, PageRequest.of(0, 2)
+                )).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> friendshipRepository
+                .countVisibleActiveFriendUserIds(null, viewerId))
+                .isInstanceOf(NullPointerException.class);
+        assertInvalidVisiblePagination(
+                ownerId,
+                viewerId,
+                Pageable.unpaged()
+        );
+        assertInvalidVisiblePagination(
+                ownerId,
+                viewerId,
+                PageRequest.of(0, 2, Sort.by("createdAt"))
+        );
+    }
+
+    @Test
     void countActiveForUser_includesBothPositionsAndExcludesHistory() {
         UUID userId = createUser(UUID.fromString(
                 "80000000-0000-0000-0000-000000000020"
@@ -708,6 +1078,27 @@ class FriendshipRepositoryIntegrationTest {
         return userId;
     }
 
+    private void createProfile(UUID userId, String username) {
+        jdbcClient.sql("""
+                INSERT INTO user_profiles (user_id, username)
+                VALUES (:userId, :username)
+                """)
+                .param("userId", userId)
+                .param("username", username)
+                .update();
+    }
+
+    private void insertBlock(UUID blockerId, UUID blockedId) {
+        jdbcClient.sql("""
+                INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+                VALUES (:blockerId, :blockedId, :createdAt)
+                """)
+                .param("blockerId", blockerId)
+                .param("blockedId", blockedId)
+                .param("createdAt", CREATED_AT.atOffset(ZoneOffset.UTC))
+                .update();
+    }
+
     private Friendship newFriendship(
             UUID firstUserId,
             UUID secondUserId
@@ -746,6 +1137,32 @@ class FriendshipRepositoryIntegrationTest {
         ));
     }
 
+    private Slice<UUID> activeFriendIdPage(
+            UUID ownerId,
+            int page,
+            int pageSize
+    ) {
+        return inTransaction(() -> friendshipRepository
+                .findActiveFriendUserIdsWithProfile(
+                        ownerId,
+                        PageRequest.of(page, pageSize)
+                ));
+    }
+
+    private Slice<UUID> visibleFriendIdPage(
+            UUID ownerId,
+            UUID viewerId,
+            int page,
+            int pageSize
+    ) {
+        return inTransaction(() -> friendshipRepository
+                .findVisibleActiveFriendUserIds(
+                        ownerId,
+                        viewerId,
+                        PageRequest.of(page, pageSize)
+                ));
+    }
+
     private void assertSlice(
             Slice<Friendship> slice,
             List<UUID> expectedIds,
@@ -765,6 +1182,31 @@ class FriendshipRepositoryIntegrationTest {
                 userId,
                 pageable
         )).isInstanceOf(InvalidDataAccessApiUsageException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    private void assertInvalidFriendIdPagination(
+            UUID ownerId,
+            Pageable pageable
+    ) {
+        assertThatThrownBy(() -> friendshipRepository
+                .findActiveFriendUserIdsWithProfile(ownerId, pageable))
+                .isInstanceOf(InvalidDataAccessApiUsageException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    private void assertInvalidVisiblePagination(
+            UUID ownerId,
+            UUID viewerId,
+            Pageable pageable
+    ) {
+        assertThatThrownBy(() -> friendshipRepository
+                .findVisibleActiveFriendUserIds(
+                        ownerId,
+                        viewerId,
+                        pageable
+                ))
+                .isInstanceOf(InvalidDataAccessApiUsageException.class)
                 .hasRootCauseInstanceOf(IllegalArgumentException.class);
     }
 

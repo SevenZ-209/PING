@@ -2,13 +2,17 @@ package com.ping.backend.repository.impl;
 
 import com.ping.backend.entity.Friendship;
 import com.ping.backend.entity.UserPair;
+import com.ping.backend.entity.UserBlock;
+import com.ping.backend.entity.UserProfile;
 import com.ping.backend.repository.FriendshipQueries;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.SliceImpl;
@@ -121,6 +125,128 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
     }
 
     @Override
+    public Slice<UUID> findActiveFriendUserIdsWithProfile(
+            UUID ownerId,
+            Pageable pageable
+    ) {
+        Objects.requireNonNull(ownerId, "ownerId is required");
+        PageWindow pageWindow = validatePageable(pageable);
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<Friendship> friendship = query.from(Friendship.class);
+        Root<UserProfile> profile = query.from(UserProfile.class);
+        Expression<UUID> friendUserId = cb.<UUID>selectCase()
+                .when(
+                        cb.equal(friendship.get("userLowId"), ownerId),
+                        friendship.<UUID>get("userHighId")
+                )
+                .otherwise(friendship.<UUID>get("userLowId"));
+
+        query.select(friendUserId)
+                .where(cb.and(
+                        activeUserPredicate(cb, friendship, ownerId),
+                        cb.equal(profile.get("userId"), friendUserId)
+                ))
+                .orderBy(
+                        cb.desc(friendship.get("createdAt")),
+                        cb.asc(friendship.get("id"))
+                );
+
+        TypedQuery<UUID> typedQuery = entityManager.createQuery(query)
+                .setFirstResult(pageWindow.offset())
+                .setMaxResults(pageWindow.fetchSize());
+        List<UUID> rows = typedQuery.getResultList();
+        boolean hasNext = rows.size() > pageable.getPageSize();
+        List<UUID> content = hasNext
+                ? List.copyOf(rows.subList(0, pageable.getPageSize()))
+                : rows;
+
+        return new SliceImpl<>(content, pageable, hasNext);
+    }
+
+    @Override
+    public Slice<UUID> findVisibleActiveFriendUserIds(
+            UUID ownerId,
+            UUID viewerId,
+            Pageable pageable
+    ) {
+        Objects.requireNonNull(ownerId, "ownerId is required");
+        Objects.requireNonNull(viewerId, "viewerId is required");
+        PageWindow pageWindow = validatePageable(pageable);
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<Friendship> friendship = query.from(Friendship.class);
+        Root<UserProfile> profile = query.from(UserProfile.class);
+        Expression<UUID> friendUserId = friendUserId(
+                cb,
+                friendship,
+                ownerId
+        );
+
+        query.select(friendUserId)
+                .where(cb.and(
+                        activeUserPredicate(cb, friendship, ownerId),
+                        cb.equal(profile.get("userId"), friendUserId),
+                        visibleToViewerPredicate(
+                                cb,
+                                query,
+                                friendUserId,
+                                viewerId
+                        )
+                ))
+                .orderBy(
+                        cb.desc(friendship.get("createdAt")),
+                        cb.asc(friendship.get("id"))
+                );
+
+        TypedQuery<UUID> typedQuery = entityManager.createQuery(query)
+                .setFirstResult(pageWindow.offset())
+                .setMaxResults(pageWindow.fetchSize());
+        List<UUID> rows = typedQuery.getResultList();
+        boolean hasNext = rows.size() > pageable.getPageSize();
+        List<UUID> content = hasNext
+                ? List.copyOf(rows.subList(0, pageable.getPageSize()))
+                : rows;
+
+        return new SliceImpl<>(content, pageable, hasNext);
+    }
+
+    @Override
+    public long countVisibleActiveFriendUserIds(
+            UUID ownerId,
+            UUID viewerId
+    ) {
+        Objects.requireNonNull(ownerId, "ownerId is required");
+        Objects.requireNonNull(viewerId, "viewerId is required");
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> query = cb.createQuery(Long.class);
+        Root<Friendship> friendship = query.from(Friendship.class);
+        Root<UserProfile> profile = query.from(UserProfile.class);
+        Expression<UUID> friendUserId = friendUserId(
+                cb,
+                friendship,
+                ownerId
+        );
+
+        query.select(cb.count(friendship))
+                .where(cb.and(
+                        activeUserPredicate(cb, friendship, ownerId),
+                        cb.equal(profile.get("userId"), friendUserId),
+                        visibleToViewerPredicate(
+                                cb,
+                                query,
+                                friendUserId,
+                                viewerId
+                        )
+                ));
+
+        return entityManager.createQuery(query).getSingleResult();
+    }
+
+    @Override
     public long countActiveForUser(UUID userId) {
         Objects.requireNonNull(userId, "userId is required");
 
@@ -167,6 +293,47 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
                         cb.equal(friendship.get("userLowId"), userId),
                         cb.equal(friendship.get("userHighId"), userId)
                 )
+        );
+    }
+
+    private Expression<UUID> friendUserId(
+            CriteriaBuilder cb,
+            Root<Friendship> friendship,
+            UUID ownerId
+    ) {
+        return cb.<UUID>selectCase()
+                .when(
+                        cb.equal(friendship.get("userLowId"), ownerId),
+                        friendship.<UUID>get("userHighId")
+                )
+                .otherwise(friendship.<UUID>get("userLowId"));
+    }
+
+    private Predicate visibleToViewerPredicate(
+            CriteriaBuilder cb,
+            CriteriaQuery<?> query,
+            Expression<UUID> memberId,
+            UUID viewerId
+    ) {
+        Subquery<Integer> blocked = query.subquery(Integer.class);
+        Root<UserBlock> block = blocked.from(UserBlock.class);
+        Expression<UUID> blockerId = block.get("id").get("blockerId");
+        Expression<UUID> blockedId = block.get("id").get("blockedId");
+        blocked.select(cb.literal(1))
+                .where(cb.or(
+                        cb.and(
+                                cb.equal(blockerId, viewerId),
+                                cb.equal(blockedId, memberId)
+                        ),
+                        cb.and(
+                                cb.equal(blockerId, memberId),
+                                cb.equal(blockedId, viewerId)
+                        )
+                ));
+
+        return cb.or(
+                cb.equal(memberId, viewerId),
+                cb.not(cb.exists(blocked))
         );
     }
 

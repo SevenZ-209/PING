@@ -6,7 +6,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 public interface FriendshipQueries {
@@ -39,4 +41,9 @@ public interface FriendshipQueries {
     );
 
     long countActiveForUser(UUID userId);
+
+    Set<UUID> findActiveFriendIds(
+            UUID viewerId,
+            Collection<UUID> candidateIds
+    );
 }

@@ -4,9 +4,12 @@ import com.ping.backend.entity.Friendship;
 import com.ping.backend.entity.FriendshipEndReason;
 import com.ping.backend.entity.UserPair;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.TransactionRequiredException;
 import org.hibernate.Session;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +33,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -41,6 +45,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
         "spring.flyway.enabled=true",
         "spring.jpa.hibernate.ddl-auto=validate",
         "spring.jpa.open-in-view=false",
+        "spring.jpa.properties.hibernate.generate_statistics=true",
         "resend.api-key=test-api-key",
         "jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 })
@@ -62,6 +67,9 @@ class FriendshipRepositoryIntegrationTest {
 
     @PersistenceContext
     private EntityManager entityManager;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     @Autowired
     private JdbcClient jdbcClient;
@@ -1056,6 +1064,92 @@ class FriendshipRepositoryIntegrationTest {
                 .param("highId", replacement.getUserHighId())
                 .query(Long.class)
                 .single()).isEqualTo(2L);
+    }
+
+    @Test
+    void findActiveFriendIds_filtersInDatabaseAndUsesOneScalarStatement() {
+        UUID viewerId = createUser(new UUID(0, 50));
+        UUID lowPositionId = createUser(new UUID(0, 40));
+        UUID highPositionId = createUser(new UUID(0, 60));
+        UUID historicalId = createUser(new UUID(0, 70));
+        UUID unrelatedId = createUser(new UUID(0, 80));
+        UUID excludedActiveId = createUser(new UUID(0, 90));
+        persistFriendship(newFriendship(viewerId, lowPositionId));
+        persistFriendship(newFriendship(viewerId, highPositionId));
+        Friendship historical = newFriendship(viewerId, historicalId);
+        historical.end(viewerId, FriendshipEndReason.UNFRIENDED, LATER);
+        persistFriendship(historical);
+        persistFriendship(newFriendship(unrelatedId, historicalId));
+        persistFriendship(newFriendship(viewerId, excludedActiveId));
+        Statistics statistics = entityManagerFactory
+                .unwrap(SessionFactory.class)
+                .getStatistics();
+        statistics.clear();
+
+        Set<UUID> result = inTransaction(() -> {
+            entityManager.clear();
+            Set<UUID> ids = friendshipRepository.findActiveFriendIds(
+                    viewerId,
+                    List.of(
+                            lowPositionId,
+                            highPositionId,
+                            historicalId
+                    )
+            );
+            assertThat(entityManager.unwrap(Session.class)
+                    .getStatistics().getEntityCount()).isZero();
+            return ids;
+        });
+
+        assertThat(result).containsExactlyInAnyOrder(
+                lowPositionId,
+                highPositionId
+        );
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
+        assertThat(statistics.getEntityLoadCount()).isZero();
+    }
+
+    @Test
+    void findActiveFriendIds_emptyAndInvalidInputsAreRejectedWithoutSql() {
+        UUID viewerId = createUser();
+        Statistics statistics = entityManagerFactory
+                .unwrap(SessionFactory.class)
+                .getStatistics();
+        statistics.clear();
+
+        assertThat(inTransaction(() -> friendshipRepository
+                .findActiveFriendIds(viewerId, List.of()))).isEmpty();
+        assertThat(statistics.getPrepareStatementCount()).isZero();
+        assertThatThrownBy(() -> friendshipRepository.findActiveFriendIds(
+                null,
+                List.of(viewerId)
+        )).isInstanceOfAny(
+                NullPointerException.class,
+                InvalidDataAccessApiUsageException.class
+        );
+        assertThatThrownBy(() -> friendshipRepository.findActiveFriendIds(
+                viewerId,
+                null
+        )).isInstanceOfAny(
+                NullPointerException.class,
+                InvalidDataAccessApiUsageException.class
+        );
+        assertThatThrownBy(() -> friendshipRepository.findActiveFriendIds(
+                viewerId,
+                java.util.Arrays.asList(viewerId, null)
+        )).isInstanceOfAny(
+                NullPointerException.class,
+                InvalidDataAccessApiUsageException.class
+        );
+        assertThatThrownBy(() -> friendshipRepository.findActiveFriendIds(
+                viewerId,
+                java.util.stream.IntStream.range(0, 51)
+                        .mapToObj(ignored -> UUID.randomUUID())
+                        .toList()
+        )).isInstanceOfAny(
+                IllegalArgumentException.class,
+                InvalidDataAccessApiUsageException.class
+        );
     }
 
     private UUID createUser() {

@@ -19,9 +19,12 @@ import org.springframework.data.domain.SliceImpl;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -260,6 +263,35 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
         return entityManager.createQuery(query).getSingleResult();
     }
 
+    @Override
+    public Set<UUID> findActiveFriendIds(
+            UUID viewerId,
+            Collection<UUID> candidateIds
+    ) {
+        Objects.requireNonNull(viewerId, "viewerId is required");
+        Set<UUID> candidates = discoveryCandidates(candidateIds);
+        if (candidates.isEmpty()) {
+            return Set.of();
+        }
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<Friendship> friendship = query.from(Friendship.class);
+        Expression<UUID> friendId = friendUserId(
+                cb,
+                friendship,
+                viewerId
+        );
+
+        query.select(friendId)
+                .where(cb.and(
+                        activeUserPredicate(cb, friendship, viewerId),
+                        friendId.in(candidates)
+                ));
+
+        return Set.copyOf(entityManager.createQuery(query).getResultList());
+    }
+
     private Predicate activePairPredicate(
             CriteriaBuilder cb,
             Root<Friendship> friendship,
@@ -377,6 +409,25 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
                 Math.toIntExact(offset),
                 Math.addExact(pageSize, 1)
         );
+    }
+
+    private Set<UUID> discoveryCandidates(
+            Collection<UUID> candidateIds
+    ) {
+        Objects.requireNonNull(candidateIds, "candidateIds is required");
+        if (candidateIds.size() > 50) {
+            throw new IllegalArgumentException(
+                    "candidateIds must contain at most 50 values"
+            );
+        }
+        LinkedHashSet<UUID> candidates = new LinkedHashSet<>();
+        for (UUID candidateId : candidateIds) {
+            candidates.add(Objects.requireNonNull(
+                    candidateId,
+                    "candidateId is required"
+            ));
+        }
+        return candidates;
     }
 
     private record PageWindow(int offset, int fetchSize) {

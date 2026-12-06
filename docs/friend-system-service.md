@@ -2,7 +2,7 @@
 
 ## Scope
 
-Steps 05.A through 05.G are complete. This document records the approved M2.6 friend-service contracts, the relationship advisory-lock infrastructure, the Send, Accept, Decline, and Cancel workflows, and their deterministic concurrency hardening. Block, unblock, and unfriend workflows remain unimplemented.
+Steps 05.A through 05.G are complete. This document records the approved M2.6 friend-service contracts, the relationship advisory-lock infrastructure, the Send, Accept, Decline, and Cancel workflows, and their deterministic concurrency hardening. Subsequent Steps 06.C-G implemented and verified Block, Unblock, Unfriend, friend-management queries, privacy, and concurrency without changing the Step 05 contracts recorded here.
 
 ## Approved Service Decisions
 
@@ -81,12 +81,12 @@ A decline's `resolvedAt` starts the existing directional 24-hour send cooldown. 
 
 ## Safety and Remaining Work
 
-- Advisory locks protect only cooperating workflows. Send, accept, decline, and cancel use the protocol; every future block, unblock, and unfriend mutation must do the same.
+- Advisory locks protect only cooperating workflows. Send, accept, decline, cancel, Block, Unblock, and Unfriend use the approved canonical-pair protocol.
 - Lock acquisition does not replace authorization, post-lock state validation, database constraints, or unique indexes.
 - Different hash inputs can theoretically share a 64-bit key and serialize unnecessarily.
 - Because the pair lock is acquired before operation-specific authorization for request resolution, lock contention and response timing could reveal activity on an otherwise unauthorized relationship pair. Step 09 must review this timing side channel without changing the approved authorization precedence or failure semantics prematurely.
 - Semantic authorization is enforced inside the service workflows, including actor direction and authorization-before-terminal-state disclosure. Public API security review and authenticated-principal derivation remain pending.
-- Block, unblock, unfriend, public API mapping, and notifications remain unimplemented.
+- Public API mapping, authenticated-principal integration, and notifications remain unimplemented in this service layer.
 
 ## Verification
 

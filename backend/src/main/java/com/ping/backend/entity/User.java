@@ -7,6 +7,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 @Entity
@@ -91,6 +92,40 @@ public class User {
 
         this.emailVerifiedAt = verifiedAt;
         this.updatedAt = verifiedAt;
+    }
+
+    public void updateDisplayName(String displayName, Instant now) {
+        String normalizedDisplayName = normalizeDisplayName(displayName);
+        Objects.requireNonNull(now, "now is required");
+        if (now.isBefore(updatedAt)) {
+            throw new IllegalArgumentException(
+                    "now must not be before updatedAt"
+            );
+        }
+
+        this.displayName = normalizedDisplayName;
+        this.updatedAt = now;
+    }
+
+    public static String normalizeDisplayName(String rawDisplayName) {
+        if (rawDisplayName == null || rawDisplayName.isBlank()) {
+            throw new IllegalArgumentException(
+                    "displayName is required"
+            );
+        }
+
+        String displayName = rawDisplayName.trim();
+        if (displayName.isBlank()) {
+            throw new IllegalArgumentException(
+                    "displayName is required"
+            );
+        }
+        if (displayName.length() > 100) {
+            throw new IllegalArgumentException(
+                    "displayName must not exceed 100 characters"
+            );
+        }
+        return displayName;
     }
 
 }

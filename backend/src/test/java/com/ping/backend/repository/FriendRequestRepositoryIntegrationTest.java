@@ -4,9 +4,12 @@ import com.ping.backend.entity.FriendRequest;
 import com.ping.backend.entity.FriendRequestStatus;
 import com.ping.backend.entity.UserPair;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.TransactionRequiredException;
 import org.hibernate.Session;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +43,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
         "spring.flyway.enabled=true",
         "spring.jpa.hibernate.ddl-auto=validate",
         "spring.jpa.open-in-view=false",
+        "spring.jpa.properties.hibernate.generate_statistics=true",
         "resend.api-key=test-api-key",
         "jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 })
@@ -61,6 +65,9 @@ class FriendRequestRepositoryIntegrationTest {
 
     @PersistenceContext
     private EntityManager entityManager;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
 
     @Autowired
     private JdbcClient jdbcClient;
@@ -702,6 +709,92 @@ class FriendRequestRepositoryIntegrationTest {
         assertThat(reloaded.getStatus())
                 .isEqualTo(FriendRequestStatus.DECLINED);
         assertThat(reloaded.getResolvedAt()).isEqualTo(LATER);
+    }
+
+    @Test
+    void findPendingParticipants_preservesDirectionAndUsesOneScalarStatement() {
+        UUID viewerId = createUser();
+        UUID outgoingId = createUser();
+        UUID incomingId = createUser();
+        UUID terminalId = createUser();
+        UUID unrelatedId = createUser();
+        UUID excludedPendingId = createUser();
+        persistRequest(newRequest(viewerId, outgoingId));
+        persistRequest(newRequest(incomingId, viewerId));
+        persistTerminalRequest(
+                viewerId,
+                terminalId,
+                FriendRequestStatus.DECLINED,
+                LATER
+        );
+        persistRequest(newRequest(unrelatedId, terminalId));
+        persistRequest(newRequest(viewerId, excludedPendingId));
+        Statistics statistics = entityManagerFactory
+                .unwrap(SessionFactory.class)
+                .getStatistics();
+        statistics.clear();
+
+        List<FriendRequestParticipants> result = inTransaction(() -> {
+            entityManager.clear();
+            List<FriendRequestParticipants> rows = friendRequestRepository
+                    .findPendingParticipants(
+                            viewerId,
+                            List.of(outgoingId, incomingId, terminalId)
+                    );
+            assertThat(entityManager.unwrap(Session.class)
+                    .getStatistics().getEntityCount()).isZero();
+            return rows;
+        });
+
+        assertThat(result).containsExactlyInAnyOrder(
+                new FriendRequestParticipants(viewerId, outgoingId),
+                new FriendRequestParticipants(incomingId, viewerId)
+        );
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
+        assertThat(statistics.getEntityLoadCount()).isZero();
+    }
+
+    @Test
+    void findPendingParticipants_emptyAndInvalidInputsAreRejectedWithoutSql() {
+        UUID viewerId = createUser();
+        Statistics statistics = entityManagerFactory
+                .unwrap(SessionFactory.class)
+                .getStatistics();
+        statistics.clear();
+
+        assertThat(inTransaction(() -> friendRequestRepository
+                .findPendingParticipants(viewerId, List.of()))).isEmpty();
+        assertThat(statistics.getPrepareStatementCount()).isZero();
+        assertThatThrownBy(() -> friendRequestRepository
+                .findPendingParticipants(null, List.of(viewerId)))
+                .isInstanceOfAny(
+                        NullPointerException.class,
+                        InvalidDataAccessApiUsageException.class
+                );
+        assertThatThrownBy(() -> friendRequestRepository
+                .findPendingParticipants(viewerId, null))
+                .isInstanceOfAny(
+                        NullPointerException.class,
+                        InvalidDataAccessApiUsageException.class
+                );
+        assertThatThrownBy(() -> friendRequestRepository
+                .findPendingParticipants(
+                        viewerId,
+                        java.util.Arrays.asList(viewerId, null)
+                )).isInstanceOfAny(
+                        NullPointerException.class,
+                        InvalidDataAccessApiUsageException.class
+                );
+        assertThatThrownBy(() -> friendRequestRepository
+                .findPendingParticipants(
+                        viewerId,
+                        java.util.stream.IntStream.range(0, 51)
+                                .mapToObj(ignored -> UUID.randomUUID())
+                                .toList()
+                )).isInstanceOfAny(
+                        IllegalArgumentException.class,
+                        InvalidDataAccessApiUsageException.class
+                );
     }
 
     private UUID createUser() {

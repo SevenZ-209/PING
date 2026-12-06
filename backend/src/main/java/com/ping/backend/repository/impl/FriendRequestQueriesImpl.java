@@ -17,9 +17,12 @@ import org.springframework.data.domain.SliceImpl;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -137,6 +140,46 @@ public class FriendRequestQueriesImpl implements FriendRequestQueries {
         );
     }
 
+    @Override
+    public List<FriendRequestParticipants> findPendingParticipants(
+            UUID viewerId,
+            Collection<UUID> candidateIds
+    ) {
+        Objects.requireNonNull(viewerId, "viewerId is required");
+        Set<UUID> candidates = discoveryCandidates(candidateIds);
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<FriendRequestParticipants> query =
+                cb.createQuery(FriendRequestParticipants.class);
+        Root<FriendRequest> request = query.from(FriendRequest.class);
+
+        Predicate outgoing = cb.and(
+                cb.equal(request.get("requesterId"), viewerId),
+                request.get("recipientId").in(candidates)
+        );
+        Predicate incoming = cb.and(
+                cb.equal(request.get("recipientId"), viewerId),
+                request.get("requesterId").in(candidates)
+        );
+        query.select(cb.construct(
+                        FriendRequestParticipants.class,
+                        request.<UUID>get("requesterId"),
+                        request.<UUID>get("recipientId")
+                ))
+                .where(cb.and(
+                        cb.equal(
+                                request.get("status"),
+                                FriendRequestStatus.PENDING
+                        ),
+                        cb.or(outgoing, incoming)
+                ));
+
+        return entityManager.createQuery(query).getResultList();
+    }
+
     private Slice<FriendRequest> findPendingByParticipant(
             String participantField,
             UUID participantId,
@@ -214,6 +257,25 @@ public class FriendRequestQueriesImpl implements FriendRequestQueries {
                 Math.toIntExact(offset),
                 Math.addExact(pageSize, 1)
         );
+    }
+
+    private Set<UUID> discoveryCandidates(
+            Collection<UUID> candidateIds
+    ) {
+        Objects.requireNonNull(candidateIds, "candidateIds is required");
+        if (candidateIds.size() > 50) {
+            throw new IllegalArgumentException(
+                    "candidateIds must contain at most 50 values"
+            );
+        }
+        LinkedHashSet<UUID> candidates = new LinkedHashSet<>();
+        for (UUID candidateId : candidateIds) {
+            candidates.add(Objects.requireNonNull(
+                    candidateId,
+                    "candidateId is required"
+            ));
+        }
+        return candidates;
     }
 
     private record PageWindow(int offset, int fetchSize) {

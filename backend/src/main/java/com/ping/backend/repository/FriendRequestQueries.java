@@ -6,6 +6,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -28,5 +30,10 @@ public interface FriendRequestQueries {
     Optional<Instant> findLatestDeclinedResolvedAt(
             UUID requesterId,
             UUID recipientId
+    );
+
+    List<FriendRequestParticipants> findPendingParticipants(
+            UUID viewerId,
+            Collection<UUID> candidateIds
     );
 }

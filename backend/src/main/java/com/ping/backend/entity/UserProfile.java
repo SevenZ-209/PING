@@ -118,11 +118,16 @@ public class UserProfile {
     public void updateBio(String bio, Instant now) {
         validateMutationTime(now);
 
-        String normalizedBio = isUnicodeBlank(bio) ? null : bio;
-        validateCodePointLength(normalizedBio, BIO_MAX_LENGTH, "bio");
+        String normalizedBio = normalizeBio(bio);
 
         this.bio = normalizedBio;
         this.updatedAt = now;
+    }
+
+    public static String normalizeBio(String bio) {
+        String normalizedBio = isUnicodeBlank(bio) ? null : bio;
+        validateCodePointLength(normalizedBio, BIO_MAX_LENGTH, "bio");
+        return normalizedBio;
     }
 
     public void updateAvatarObjectKey(
@@ -158,7 +163,7 @@ public class UserProfile {
         this.updatedAt = now;
     }
 
-    private static void validateUsername(String username) {
+    public static void validateUsername(String username) {
         int length = username.length();
 
         if (length < USERNAME_MIN_LENGTH || length > USERNAME_MAX_LENGTH) {

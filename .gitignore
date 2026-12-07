@@ -26,3 +26,11 @@ Thumbs.db
 *.db
 *.sqlite
 *.sqlite3
+
+# AI coding agent configuration
+/AGENTS.md
+/.agents/
+
+# Graphify generated files
+/graphify-out/
+/.graphifyrc

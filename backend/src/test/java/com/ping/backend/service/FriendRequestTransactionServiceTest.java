@@ -130,6 +130,9 @@ class FriendRequestTransactionServiceTest {
                 clock
         );
 
+        order.verify(userRepository)
+                .existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID);
+        order.verify(userProfileRepository).existsById(ACTOR_ID);
         order.verify(advisoryLock).acquire(PAIR);
         order.verify(userRepository).findById(ACTOR_ID);
         order.verify(userProfileRepository).existsById(ACTOR_ID);
@@ -179,22 +182,53 @@ class FriendRequestTransactionServiceTest {
     }
 
     @Test
-    void send_missingActorFailsAfterLock() {
-        when(userRepository.findById(ACTOR_ID)).thenReturn(Optional.empty());
+    void send_missingActorFailsBeforeLock() {
+        when(userRepository.existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID))
+                .thenReturn(false);
 
         assertReason(
                 () -> service.send(ACTOR_ID, RECIPIENT_ID),
                 FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE
         );
 
-        InOrder order = inOrder(advisoryLock, userRepository);
-        order.verify(advisoryLock).acquire(PAIR);
-        order.verify(userRepository).findById(ACTOR_ID);
-        verifyNoInteractions(userBlockRepository, friendRequestRepository);
+        verify(userRepository)
+                .existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID);
+        verify(userRepository, never()).findById(any());
+        verifyNoInteractions(
+                advisoryLock,
+                userProfileRepository,
+                userBlockRepository,
+                friendshipRepository,
+                friendRequestRepository,
+                clock
+        );
     }
 
     @Test
-    void send_unverifiedActorFailsWithoutProfileLookup() {
+    void send_actorWithoutProfileFailsBeforeLock() {
+        when(userRepository.existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID))
+                .thenReturn(true);
+        when(userProfileRepository.existsById(ACTOR_ID)).thenReturn(false);
+
+        assertReason(
+                () -> service.send(ACTOR_ID, RECIPIENT_ID),
+                FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE
+        );
+
+        verifyNoInteractions(
+                advisoryLock,
+                userBlockRepository,
+                friendshipRepository,
+                friendRequestRepository,
+                clock
+        );
+    }
+
+    @Test
+    void send_actorBecomingIneligibleAfterLockFailsOnPostLockRevalidation() {
+        when(userRepository.existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID))
+                .thenReturn(true);
+        when(userProfileRepository.existsById(ACTOR_ID)).thenReturn(true);
         when(userRepository.findById(ACTOR_ID))
                 .thenReturn(Optional.of(user(ACTOR_ID, false)));
 
@@ -203,19 +237,42 @@ class FriendRequestTransactionServiceTest {
                 FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE
         );
 
-        verify(userProfileRepository, never()).existsById(ACTOR_ID);
-        verifyNoInteractions(userBlockRepository, friendRequestRepository);
+        InOrder order = inOrder(userRepository, userProfileRepository, advisoryLock);
+        order.verify(userRepository)
+                .existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID);
+        order.verify(userProfileRepository).existsById(ACTOR_ID);
+        order.verify(advisoryLock).acquire(PAIR);
+        order.verify(userRepository).findById(ACTOR_ID);
+        verify(userRepository, never()).findById(RECIPIENT_ID);
+        verifyNoInteractions(
+                userBlockRepository,
+                friendshipRepository,
+                friendRequestRepository,
+                clock
+        );
     }
 
     @Test
-    void send_actorWithoutProfileFails() {
+    void send_actorProfileRemovedAfterLockFailsOnPostLockRevalidation() {
+        when(userRepository.existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID))
+                .thenReturn(true);
+        when(userProfileRepository.existsById(ACTOR_ID))
+                .thenReturn(true, false);
         when(userRepository.findById(ACTOR_ID))
                 .thenReturn(Optional.of(user(ACTOR_ID, true)));
-        when(userProfileRepository.existsById(ACTOR_ID)).thenReturn(false);
 
         assertReason(
                 () -> service.send(ACTOR_ID, RECIPIENT_ID),
                 FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE
+        );
+
+        verify(advisoryLock).acquire(PAIR);
+        verify(userRepository, never()).findById(RECIPIENT_ID);
+        verifyNoInteractions(
+                userBlockRepository,
+                friendshipRepository,
+                friendRequestRepository,
+                clock
         );
     }
 
@@ -347,7 +404,8 @@ class FriendRequestTransactionServiceTest {
     }
 
     @Test
-    void send_lockContentionPropagatesWithoutStateReads() {
+    void send_lockContentionPropagatesWithoutPostLockStateReads() {
+        stubPreLockEligibleActor();
         RelationshipLockContentionException failure =
                 new RelationshipLockContentionException(
                         new SQLException("timeout", "55P03")
@@ -358,7 +416,13 @@ class FriendRequestTransactionServiceTest {
         assertThatThrownBy(() -> service.send(ACTOR_ID, RECIPIENT_ID))
                 .isSameAs(failure);
 
-        verifyNoInteractions(userRepository, friendRequestRepository);
+        verify(userRepository, never()).findById(any());
+        verifyNoInteractions(
+                userBlockRepository,
+                friendshipRepository,
+                friendRequestRepository,
+                clock
+        );
     }
 
     @Test
@@ -526,9 +590,8 @@ class FriendRequestTransactionServiceTest {
     }
 
     @Test
-    void accept_requesterAndUnrelatedActorCannotAccept() {
-        FriendRequest request = pendingRequest();
-        stubResolutionThroughFreshLookup(request);
+    void accept_requesterAndUnrelatedActorCannotAcquireLock() {
+        stubParticipants();
 
         assertReason(
                 () -> service.accept(ACTOR_ID, REQUEST_ID),
@@ -541,21 +604,28 @@ class FriendRequestTransactionServiceTest {
                 FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
         );
 
-        verifyNoInteractions(userRepository, friendshipRepository, clock);
+        verify(friendRequestRepository, never()).findById(any());
+        verifyNoInteractions(
+                advisoryLock,
+                userRepository,
+                userProfileRepository,
+                userBlockRepository,
+                friendshipRepository,
+                clock
+        );
     }
 
     @Test
-    void accept_authorizationPrecedesTerminalStateDisclosure() {
-        FriendRequest terminal = pendingRequest();
-        terminal.accept(NOW.minusSeconds(1));
-        stubResolutionThroughFreshLookup(terminal);
+    void accept_authorizationPrecedesTerminalStateDisclosureWithoutLock() {
+        stubParticipants();
 
         assertReason(
                 () -> service.accept(ACTOR_ID, REQUEST_ID),
                 FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
         );
 
-        verifyNoInteractions(userRepository, friendshipRepository, clock);
+        verify(friendRequestRepository, never()).findById(any());
+        verifyNoInteractions(advisoryLock, userRepository, friendshipRepository, clock);
     }
 
     @Test
@@ -803,9 +873,22 @@ class FriendRequestTransactionServiceTest {
     }
 
     @Test
-    void resolution_wrongActorDirectionIsNotAccessible() {
-        FriendRequest request = pendingRequest();
-        stubResolutionThroughFreshLookup(request);
+    void cancel_missingParticipantProjectionIsNotAccessibleWithoutLock() {
+        when(friendRequestRepository.findParticipantsById(REQUEST_ID))
+                .thenReturn(Optional.empty());
+
+        assertReason(
+                () -> service.cancel(ACTOR_ID, REQUEST_ID),
+                FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+        );
+
+        verify(friendRequestRepository, never()).findById(any());
+        verifyNoInteractions(advisoryLock, userRepository, clock);
+    }
+
+    @Test
+    void resolution_wrongActorDirectionDoesNotAcquireLockOrMutate() {
+        stubParticipants();
 
         assertReason(
                 () -> service.decline(ACTOR_ID, REQUEST_ID),
@@ -819,16 +902,26 @@ class FriendRequestTransactionServiceTest {
                 () -> service.decline(UUID.randomUUID(), REQUEST_ID),
                 FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
         );
+        assertReason(
+                () -> service.cancel(UUID.randomUUID(), REQUEST_ID),
+                FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+        );
 
-        assertThat(request.isPending()).isTrue();
-        verifyNoInteractions(userRepository, clock);
+        verify(friendRequestRepository, never()).findById(any());
+        verify(friendRequestRepository, never()).flush();
+        verifyNoInteractions(
+                advisoryLock,
+                userRepository,
+                userProfileRepository,
+                userBlockRepository,
+                friendshipRepository,
+                clock
+        );
     }
 
     @Test
     void resolution_authorizationPrecedesTerminalStateDisclosure() {
-        FriendRequest terminal = pendingRequest();
-        terminal.decline(NOW.minusSeconds(1));
-        stubResolutionThroughFreshLookup(terminal);
+        stubParticipants();
 
         assertReason(
                 () -> service.decline(ACTOR_ID, REQUEST_ID),
@@ -839,7 +932,8 @@ class FriendRequestTransactionServiceTest {
                 FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
         );
 
-        verifyNoInteractions(userRepository, clock);
+        verify(friendRequestRepository, never()).findById(any());
+        verifyNoInteractions(advisoryLock, userRepository, clock);
     }
 
     @Test
@@ -959,7 +1053,7 @@ class FriendRequestTransactionServiceTest {
 
     private void stubAcceptEligible(FriendRequest request) {
         stubResolutionThroughFreshLookup(request);
-        stubEligibleUsers();
+        stubPostLockEligibleUsers();
     }
 
     private void stubAcceptReady(FriendRequest request) {
@@ -979,17 +1073,30 @@ class FriendRequestTransactionServiceTest {
     }
 
     private void stubEligibleUsers() {
-        stubEligibleActor();
+        stubPreLockEligibleActor();
+        stubPostLockEligibleUsers();
+    }
+
+    private void stubPostLockEligibleUsers() {
+        when(userRepository.findById(ACTOR_ID))
+                .thenReturn(Optional.of(user(ACTOR_ID, true)));
+        when(userProfileRepository.existsById(ACTOR_ID)).thenReturn(true);
         when(userRepository.findById(RECIPIENT_ID))
                 .thenReturn(Optional.of(user(RECIPIENT_ID, true)));
         when(userProfileRepository.existsById(RECIPIENT_ID))
                 .thenReturn(true);
     }
 
+    private void stubPreLockEligibleActor() {
+        when(userRepository.existsByIdAndEmailVerifiedAtIsNotNull(ACTOR_ID))
+                .thenReturn(true);
+        when(userProfileRepository.existsById(ACTOR_ID)).thenReturn(true);
+    }
+
     private void stubEligibleActor() {
+        stubPreLockEligibleActor();
         when(userRepository.findById(ACTOR_ID))
                 .thenReturn(Optional.of(user(ACTOR_ID, true)));
-        when(userProfileRepository.existsById(ACTOR_ID)).thenReturn(true);
     }
 
     private User user(UUID id, boolean verified) {

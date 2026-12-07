@@ -27,6 +27,16 @@ public interface FriendRequestQueries {
             Pageable pageable
     );
 
+    Slice<PendingFriendRequestCandidate> findVisibleIncomingPending(
+            UUID actorId,
+            Pageable pageable
+    );
+
+    Slice<PendingFriendRequestCandidate> findVisibleOutgoingPending(
+            UUID actorId,
+            Pageable pageable
+    );
+
     Optional<Instant> findLatestDeclinedResolvedAt(
             UUID requesterId,
             UUID recipientId

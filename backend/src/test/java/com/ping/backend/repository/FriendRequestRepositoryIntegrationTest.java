@@ -28,7 +28,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.sql.Types;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -797,6 +800,150 @@ class FriendRequestRepositoryIntegrationTest {
                 );
     }
 
+    @Test
+    void findVisiblePending_filtersEligibilityBlocksAndTerminalsBeforePaginationWithSingleStatement() {
+        UUID actorId = createSocialUser(true, true, "actor_repo");
+        UUID olderVisibleId = createSocialUser(true, true, "older_vis");
+        UUID newerVisibleId = createSocialUser(true, true, "newer_vis");
+        UUID outgoingRecipientId = createSocialUser(true, true, "outgoing_vis");
+        UUID tieFirstId = createSocialUser(true, true, "tie_first");
+        UUID tieSecondId = createSocialUser(true, true, "tie_second");
+        UUID unverifiedId = createSocialUser(false, true, "unverified_cp");
+        UUID profilelessId = createSocialUser(true, false, null);
+        UUID actorBlockedId = createSocialUser(true, true, "actor_blocked");
+        UUID blockedActorId = createSocialUser(true, true, "blocked_actor");
+        UUID thirdPartyId = createSocialUser(true, true, "third_party");
+
+        FriendRequest olderIncoming = persistRequest(FriendRequest.create(
+                uuid(100), olderVisibleId, actorId, CREATED_AT
+        ));
+        FriendRequest tieSecondIncoming = persistRequest(FriendRequest.create(
+                uuid(202), tieSecondId, actorId, CREATED_AT.plusSeconds(10)
+        ));
+        FriendRequest tieFirstIncoming = persistRequest(FriendRequest.create(
+                uuid(201), tieFirstId, actorId, CREATED_AT.plusSeconds(10)
+        ));
+        FriendRequest newerIncoming = persistRequest(FriendRequest.create(
+                uuid(300), newerVisibleId, actorId, CREATED_AT.plusSeconds(20)
+        ));
+        persistRequest(FriendRequest.create(
+                uuid(400), unverifiedId, actorId, CREATED_AT.plusSeconds(30)
+        ));
+        persistRequest(FriendRequest.create(
+                uuid(401), profilelessId, actorId, CREATED_AT.plusSeconds(31)
+        ));
+        FriendRequest inconsistentActorBlocked = persistRequest(FriendRequest.create(
+                uuid(402), actorBlockedId, actorId, CREATED_AT.plusSeconds(32)
+        ));
+        persistRequest(FriendRequest.create(
+                uuid(403), blockedActorId, actorId, CREATED_AT.plusSeconds(33)
+        ));
+        persistTerminalRequest(
+                createSocialUser(true, true, "accepted_cp"),
+                actorId,
+                FriendRequestStatus.ACCEPTED,
+                LATER
+        );
+        FriendRequest outgoing = persistRequest(FriendRequest.create(
+                uuid(500), actorId, outgoingRecipientId, CREATED_AT.plusSeconds(40)
+        ));
+        insertBlock(actorId, actorBlockedId);
+        insertBlock(blockedActorId, actorId);
+        insertBlock(thirdPartyId, newerVisibleId);
+
+        Statistics statistics = entityManagerFactory
+                .unwrap(SessionFactory.class)
+                .getStatistics();
+        statistics.clear();
+
+        Slice<PendingFriendRequestCandidate> firstPage = inTransaction(() ->
+                friendRequestRepository.findVisibleIncomingPending(
+                        actorId,
+                        PageRequest.of(0, 2)
+                )
+        );
+        long firstPageStatements = statistics.getPrepareStatementCount();
+        long entityLoads = statistics.getEntityLoadCount();
+
+        Slice<PendingFriendRequestCandidate> secondPage = inTransaction(() ->
+                friendRequestRepository.findVisibleIncomingPending(
+                        actorId,
+                        PageRequest.of(1, 2)
+                )
+        );
+        Slice<PendingFriendRequestCandidate> outgoingPage = inTransaction(() ->
+                friendRequestRepository.findVisibleOutgoingPending(
+                        actorId,
+                        PageRequest.of(0, 2)
+                )
+        );
+
+        assertThat(firstPage.getContent()).containsExactly(
+                new PendingFriendRequestCandidate(
+                        newerIncoming.getId(),
+                        newerVisibleId,
+                        CREATED_AT.plusSeconds(20)
+                ),
+                new PendingFriendRequestCandidate(
+                        tieFirstIncoming.getId(),
+                        tieFirstId,
+                        CREATED_AT.plusSeconds(10)
+                )
+        );
+        assertThat(firstPage.hasNext()).isTrue();
+        assertThat(secondPage.getContent()).containsExactly(
+                new PendingFriendRequestCandidate(
+                        tieSecondIncoming.getId(),
+                        tieSecondId,
+                        CREATED_AT.plusSeconds(10)
+                ),
+                new PendingFriendRequestCandidate(
+                        olderIncoming.getId(),
+                        olderVisibleId,
+                        CREATED_AT
+                )
+        );
+        assertThat(secondPage.hasNext()).isFalse();
+        assertThat(outgoingPage.getContent()).containsExactly(
+                new PendingFriendRequestCandidate(
+                        outgoing.getId(),
+                        outgoingRecipientId,
+                        CREATED_AT.plusSeconds(40)
+                )
+        );
+        assertThat(outgoingPage.hasNext()).isFalse();
+        assertThat(firstPageStatements).isEqualTo(1);
+        assertThat(entityLoads).isZero();
+        assertThat(jdbcClient.sql(
+                "SELECT status FROM friend_requests WHERE id = :id"
+        ).param("id", inconsistentActorBlocked.getId())
+                .query(String.class).single()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void findVisiblePending_invalidPaginationIsRejected() {
+        UUID actorId = createSocialUser(true, true, "page_actor");
+
+        assertThatThrownBy(() ->
+                friendRequestRepository.findVisibleIncomingPending(actorId, null)
+        ).isInstanceOf(NullPointerException.class)
+                .hasMessage("pageable is required");
+        assertInvalidPagination(() ->
+                friendRequestRepository.findVisibleOutgoingPending(
+                        actorId,
+                        Pageable.unpaged()
+                ),
+                "pageable must be paged"
+        );
+        assertInvalidPagination(() ->
+                friendRequestRepository.findVisibleIncomingPending(
+                        actorId,
+                        PageRequest.of(0, 2, Sort.by("createdAt"))
+                ),
+                "pageable sort is not supported"
+        );
+    }
+
     private UUID createUser() {
         UUID userId = UUID.randomUUID();
 
@@ -814,6 +961,66 @@ class FriendRequestRepositoryIntegrationTest {
 
         createdUserIds.add(userId);
         return userId;
+    }
+
+    private UUID createSocialUser(
+            boolean verified,
+            boolean onboarded,
+            String username
+    ) {
+        UUID userId = UUID.randomUUID();
+        OffsetDateTime timestamp = CREATED_AT.atOffset(ZoneOffset.UTC);
+
+        jdbcClient.sql("""
+                INSERT INTO users (
+                    id, email, password_hash, display_name,
+                    created_at, updated_at, email_verified_at
+                ) VALUES (
+                    :id, :email, :passwordHash, :displayName,
+                    :createdAt, :updatedAt, :verifiedAt
+                )
+                """)
+                .param("id", userId)
+                .param("email", userId + "@example.com")
+                .param("passwordHash", "test-hash")
+                .param("displayName", "Test User")
+                .param("createdAt", timestamp)
+                .param("updatedAt", timestamp)
+                .param(
+                        "verifiedAt",
+                        verified ? timestamp : null,
+                        Types.TIMESTAMP_WITH_TIMEZONE
+                )
+                .update();
+
+        if (onboarded) {
+            jdbcClient.sql("""
+                    INSERT INTO user_profiles (
+                        user_id, username, created_at, updated_at
+                    ) VALUES (
+                        :userId, :username, :createdAt, :updatedAt
+                    )
+                    """)
+                    .param("userId", userId)
+                    .param("username", username)
+                    .param("createdAt", timestamp)
+                    .param("updatedAt", timestamp)
+                    .update();
+        }
+
+        createdUserIds.add(userId);
+        return userId;
+    }
+
+    private void insertBlock(UUID blockerId, UUID blockedId) {
+        jdbcClient.sql("""
+                INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+                VALUES (:blockerId, :blockedId, :createdAt)
+                """)
+                .param("blockerId", blockerId)
+                .param("blockedId", blockedId)
+                .param("createdAt", CREATED_AT.atOffset(ZoneOffset.UTC))
+                .update();
     }
 
     private FriendRequest newRequest(UUID requesterId, UUID recipientId) {

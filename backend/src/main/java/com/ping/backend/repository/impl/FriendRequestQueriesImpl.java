@@ -2,15 +2,21 @@ package com.ping.backend.repository.impl;
 
 import com.ping.backend.entity.FriendRequest;
 import com.ping.backend.entity.FriendRequestStatus;
+import com.ping.backend.entity.User;
+import com.ping.backend.entity.UserBlock;
 import com.ping.backend.entity.UserPair;
+import com.ping.backend.entity.UserProfile;
 import com.ping.backend.repository.FriendRequestParticipants;
 import com.ping.backend.repository.FriendRequestQueries;
+import com.ping.backend.repository.PendingFriendRequestCandidate;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.SliceImpl;
@@ -105,6 +111,34 @@ public class FriendRequestQueriesImpl implements FriendRequestQueries {
     ) {
         Objects.requireNonNull(requesterId, "requesterId is required");
         return findPendingByParticipant("requesterId", requesterId, pageable);
+    }
+
+    @Override
+    public Slice<PendingFriendRequestCandidate> findVisibleIncomingPending(
+            UUID actorId,
+            Pageable pageable
+    ) {
+        Objects.requireNonNull(actorId, "actorId is required");
+        return findVisiblePending(
+                "recipientId",
+                "requesterId",
+                actorId,
+                pageable
+        );
+    }
+
+    @Override
+    public Slice<PendingFriendRequestCandidate> findVisibleOutgoingPending(
+            UUID actorId,
+            Pageable pageable
+    ) {
+        Objects.requireNonNull(actorId, "actorId is required");
+        return findVisiblePending(
+                "requesterId",
+                "recipientId",
+                actorId,
+                pageable
+        );
     }
 
     @Override
@@ -209,11 +243,87 @@ public class FriendRequestQueriesImpl implements FriendRequestQueries {
                 .setFirstResult(pageWindow.offset())
                 .setMaxResults(pageWindow.fetchSize());
         List<FriendRequest> rows = typedQuery.getResultList();
+        return toSlice(rows, pageable);
+    }
+
+    private Slice<PendingFriendRequestCandidate> findVisiblePending(
+            String actorField,
+            String counterpartField,
+            UUID actorId,
+            Pageable pageable
+    ) {
+        PageWindow pageWindow = validatePageable(pageable);
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<PendingFriendRequestCandidate> query =
+                cb.createQuery(PendingFriendRequestCandidate.class);
+        Root<FriendRequest> request = query.from(FriendRequest.class);
+        Root<User> counterpartUser = query.from(User.class);
+        Root<UserProfile> counterpartProfile = query.from(UserProfile.class);
+        Expression<UUID> counterpartId = request.<UUID>get(counterpartField);
+
+        query.select(cb.construct(
+                        PendingFriendRequestCandidate.class,
+                        request.<UUID>get("id"),
+                        counterpartId,
+                        request.<Instant>get("createdAt")
+                ))
+                .where(cb.and(
+                        cb.equal(request.get(actorField), actorId),
+                        cb.equal(
+                                request.get("status"),
+                                FriendRequestStatus.PENDING
+                        ),
+                        cb.equal(counterpartUser.get("id"), counterpartId),
+                        cb.isNotNull(counterpartUser.get("emailVerifiedAt")),
+                        cb.equal(
+                                counterpartProfile.get("userId"),
+                                counterpartId
+                        ),
+                        notBlocked(cb, query, counterpartId, actorId)
+                ))
+                .orderBy(
+                        cb.desc(request.get("createdAt")),
+                        cb.asc(request.get("id"))
+                );
+
+        List<PendingFriendRequestCandidate> rows = entityManager
+                .createQuery(query)
+                .setFirstResult(pageWindow.offset())
+                .setMaxResults(pageWindow.fetchSize())
+                .getResultList();
+        return toSlice(rows, pageable);
+    }
+
+    private Predicate notBlocked(
+            CriteriaBuilder cb,
+            CriteriaQuery<?> query,
+            Expression<UUID> counterpartId,
+            UUID actorId
+    ) {
+        Subquery<Integer> blocked = query.subquery(Integer.class);
+        Root<UserBlock> block = blocked.from(UserBlock.class);
+        Expression<UUID> blockerId = block.get("id").get("blockerId");
+        Expression<UUID> blockedId = block.get("id").get("blockedId");
+        blocked.select(cb.literal(1))
+                .where(cb.or(
+                        cb.and(
+                                cb.equal(blockerId, actorId),
+                                cb.equal(blockedId, counterpartId)
+                        ),
+                        cb.and(
+                                cb.equal(blockerId, counterpartId),
+                                cb.equal(blockedId, actorId)
+                        )
+                ));
+        return cb.not(cb.exists(blocked));
+    }
+
+    private <T> Slice<T> toSlice(List<T> rows, Pageable pageable) {
         boolean hasNext = rows.size() > pageable.getPageSize();
-        List<FriendRequest> content = hasNext
+        List<T> content = hasNext
                 ? List.copyOf(rows.subList(0, pageable.getPageSize()))
                 : rows;
-
         return new SliceImpl<>(content, pageable, hasNext);
     }
 

@@ -74,6 +74,10 @@ public class FriendRequestTransactionService {
             throw failure(FriendRequestFailureReason.SELF_REQUEST);
         }
 
+        if (!isEligibleWithoutCaching(actorId)) {
+            throw failure(FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE);
+        }
+
         UserPair pair = UserPair.of(actorId, recipientId);
         advisoryLock.acquire(pair);
 
@@ -225,6 +229,14 @@ public class FriendRequestTransactionService {
                 .orElseThrow(() -> failure(
                         FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
                 ));
+        if (!hasRequiredRole(
+                actorId,
+                participants.requesterId(),
+                participants.recipientId(),
+                requiredActor
+        )) {
+            throw failure(FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE);
+        }
         UserPair pair = UserPair.of(
                 participants.requesterId(),
                 participants.recipientId()
@@ -246,10 +258,12 @@ public class FriendRequestTransactionService {
             );
         }
 
-        UUID requiredActorId = requiredActor == RequiredActor.RECIPIENT
-                ? request.getRecipientId()
-                : request.getRequesterId();
-        if (!actorId.equals(requiredActorId)) {
+        if (!hasRequiredRole(
+                actorId,
+                request.getRequesterId(),
+                request.getRecipientId(),
+                requiredActor
+        )) {
             throw failure(
                     FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
             );
@@ -260,6 +274,23 @@ public class FriendRequestTransactionService {
         }
 
         return new LockedRequest(request, pair);
+    }
+
+    private boolean hasRequiredRole(
+            UUID actorId,
+            UUID requesterId,
+            UUID recipientId,
+            RequiredActor requiredActor
+    ) {
+        UUID requiredActorId = requiredActor == RequiredActor.RECIPIENT
+                ? recipientId
+                : requesterId;
+        return actorId.equals(requiredActorId);
+    }
+
+    private boolean isEligibleWithoutCaching(UUID userId) {
+        return userRepository.existsByIdAndEmailVerifiedAtIsNotNull(userId)
+                && userProfileRepository.existsById(userId);
     }
 
     private boolean isEligible(UUID userId) {

@@ -28,6 +28,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -394,6 +395,220 @@ class FriendRequestConcurrencyIntegrationTest {
     }
 
     @Test
+    void unauthorizedRequestMutations_doNotWaitForHeldRelationshipLock() {
+        UUID requesterId = createEligibleUser();
+        UUID recipientId = createEligibleUser();
+        UUID unrelatedId = createEligibleUser();
+        UUID requestId = insertPendingRequest(requesterId, recipientId);
+        UserPair pair = UserPair.of(requesterId, recipientId);
+        LockPlan plan = coordinatingLock.plan(pair, 1);
+        IndependentLockGate holderGate = new IndependentLockGate();
+
+        Future<Void> holder = holdIndependentLock(pair, holderGate);
+        try {
+            awaitLatch(holderGate.acquired(), "independent lock acquisition");
+
+            assertFailure(
+                    capture(() -> service.accept(requesterId, requestId)),
+                    FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+            );
+            assertFailure(
+                    capture(() -> service.accept(unrelatedId, requestId)),
+                    FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+            );
+            assertFailure(
+                    capture(() -> {
+                        service.decline(requesterId, requestId);
+                        return null;
+                    }),
+                    FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+            );
+            assertFailure(
+                    capture(() -> {
+                        service.cancel(recipientId, requestId);
+                        return null;
+                    }),
+                    FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+            );
+            assertFailure(
+                    capture(() -> service.accept(
+                            recipientId,
+                            UUID.randomUUID()
+                    )),
+                    FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+            );
+
+            assertThat(holder.isDone()).isFalse();
+            assertThat(plan.gate(0).entered().getCount()).isEqualTo(1);
+            assertThat(requestRow(requestId).status()).isEqualTo("PENDING");
+            assertFriendshipState(pair, 0, 0);
+        } finally {
+            holderGate.release();
+            await(holder);
+        }
+    }
+
+    @Test
+    void ineligibleSendActors_doNotWaitForHeldRelationshipLock() {
+        UUID recipientId = createEligibleUser();
+        UUID unverifiedId = createUser(false, true);
+        UUID profilelessId = createUser(true, false);
+        UUID missingId = UUID.randomUUID();
+
+        for (UUID ineligibleActorId : List.of(
+                unverifiedId,
+                profilelessId,
+                missingId
+        )) {
+            UserPair pair = UserPair.of(ineligibleActorId, recipientId);
+            LockPlan plan = coordinatingLock.plan(pair, 1);
+            IndependentLockGate holderGate = new IndependentLockGate();
+
+            Future<Void> holder = holdIndependentLock(pair, holderGate);
+            try {
+                awaitLatch(
+                        holderGate.acquired(),
+                        "independent lock acquisition"
+                );
+
+                assertFailure(
+                        capture(() -> service.send(
+                                ineligibleActorId,
+                                recipientId
+                        )),
+                        FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE
+                );
+
+                assertThat(holder.isDone()).isFalse();
+                assertThat(plan.gate(0).entered().getCount()).isEqualTo(1);
+                assertThat(requestCount(pair)).isZero();
+            } finally {
+                holderGate.release();
+                await(holder);
+                coordinatingLock.clearPlan();
+            }
+        }
+    }
+
+    @Test
+    void authorizedAccept_respectsLockContentionAndFreshPostLockDeletion() {
+        UUID requesterId = createEligibleUser();
+        UUID recipientId = createEligibleUser();
+        UUID requestId = insertPendingRequest(requesterId, recipientId);
+        UserPair pair = UserPair.of(requesterId, recipientId);
+        LockPlan plan = coordinatingLock.plan(pair, 2);
+        IndependentLockGate holderGate = new IndependentLockGate();
+
+        Future<Void> holder = holdIndependentLock(pair, holderGate);
+        try {
+            awaitLatch(holderGate.acquired(), "independent lock acquisition");
+
+            Future<Outcome> timedOutWaiter = submit(() -> capture(
+                    () -> service.accept(recipientId, requestId)
+            ));
+            awaitEntered(plan.gate(0));
+            awaitDatabaseBlocking(
+                    plan.gate(0).backendPid(),
+                    holderGate.backendPid()
+            );
+
+            Outcome timedOut = await(timedOutWaiter);
+            assertThat(timedOut.failure())
+                    .isInstanceOf(RelationshipLockContentionException.class);
+            assertThat(holder.isDone()).isFalse();
+        } finally {
+            holderGate.release();
+            await(holder);
+        }
+
+        LockPlan deletePlan = new LockPlan(pair, 1);
+        coordinatingLock.replacePlan(deletePlan);
+        IndependentLockGate deleteHolderGate = new IndependentLockGate();
+        Future<Void> deleteHolder = holdLockAndExecute(
+                pair,
+                deleteHolderGate,
+                () -> jdbcClient.sql(
+                        "DELETE FROM friend_requests WHERE id = :requestId"
+                )
+                        .param("requestId", requestId)
+                        .update()
+        );
+        try {
+            awaitLatch(
+                    deleteHolderGate.acquired(),
+                    "delete holder lock acquisition"
+            );
+            Future<Outcome> waiter = submit(() -> capture(
+                    () -> service.accept(recipientId, requestId)
+            ));
+            awaitEntered(deletePlan.gate(0));
+            awaitDatabaseBlocking(
+                    deletePlan.gate(0).backendPid(),
+                    deleteHolderGate.backendPid()
+            );
+
+            deleteHolderGate.release();
+            await(deleteHolder);
+            awaitAcquired(deletePlan.gate(0));
+            deletePlan.gate(0).release();
+
+            assertFailure(
+                    await(waiter),
+                    FriendRequestFailureReason.REQUEST_NOT_ACCESSIBLE
+            );
+            assertFriendshipState(pair, 0, 0);
+        } finally {
+            deleteHolderGate.release();
+        }
+    }
+
+    @Test
+    void waitingSend_revalidatesActorEligibilityAfterLockAcquisition() {
+        UUID actorId = createEligibleUser();
+        UUID recipientId = createEligibleUser();
+        UserPair pair = UserPair.of(actorId, recipientId);
+        LockPlan plan = coordinatingLock.plan(pair, 1);
+        IndependentLockGate holderGate = new IndependentLockGate();
+
+        Future<Void> holder = holdLockAndExecute(
+                pair,
+                holderGate,
+                () -> jdbcClient.sql("""
+                        UPDATE users
+                        SET email_verified_at = NULL
+                        WHERE id = :actorId
+                        """)
+                        .param("actorId", actorId)
+                        .update()
+        );
+        try {
+            awaitLatch(holderGate.acquired(), "independent lock acquisition");
+
+            Future<Outcome> waiter = submit(() -> capture(
+                    () -> service.send(actorId, recipientId)
+            ));
+            awaitEntered(plan.gate(0));
+            awaitDatabaseBlocking(
+                    plan.gate(0).backendPid(),
+                    holderGate.backendPid()
+            );
+
+            holderGate.release();
+            await(holder);
+            awaitAcquired(plan.gate(0));
+            plan.gate(0).release();
+
+            assertFailure(
+                    await(waiter),
+                    FriendRequestFailureReason.ACTOR_NOT_ELIGIBLE
+            );
+            assertThat(requestCount(pair)).isZero();
+        } finally {
+            holderGate.release();
+        }
+    }
+
+    @Test
     void serviceCall_propagatesThreeSecondLockContention() {
         UUID requesterId = createEligibleUser();
         UUID recipientId = createEligibleUser();
@@ -578,6 +793,10 @@ class FriendRequestConcurrencyIntegrationTest {
     }
 
     private UUID createEligibleUser() {
+        return createUser(true, true);
+    }
+
+    private UUID createUser(boolean verified, boolean onboarded) {
         UUID userId = UUID.randomUUID();
         Instant createdAt = INITIAL_TIME.minus(Duration.ofDays(10));
 
@@ -587,7 +806,7 @@ class FriendRequestConcurrencyIntegrationTest {
                     created_at, updated_at, email_verified_at
                 ) VALUES (
                     :id, :email, :passwordHash, :displayName,
-                    :createdAt, :createdAt, :createdAt
+                    :createdAt, :createdAt, :verifiedAt
                 )
                 """)
                 .param("id", userId)
@@ -595,15 +814,22 @@ class FriendRequestConcurrencyIntegrationTest {
                 .param("passwordHash", "test-hash")
                 .param("displayName", "Test User")
                 .param("createdAt", dbTime(createdAt))
+                .param(
+                        "verifiedAt",
+                        verified ? dbTime(createdAt) : null,
+                        Types.TIMESTAMP_WITH_TIMEZONE
+                )
                 .update();
-        jdbcClient.sql("""
-                INSERT INTO user_profiles (user_id, username)
-                VALUES (:userId, :username)
-                """)
-                .param("userId", userId)
-                .param("username", "u" + userId.toString()
-                        .replace("-", "").substring(0, 20))
-                .update();
+        if (onboarded) {
+            jdbcClient.sql("""
+                    INSERT INTO user_profiles (user_id, username)
+                    VALUES (:userId, :username)
+                    """)
+                    .param("userId", userId)
+                    .param("username", "u" + userId.toString()
+                            .replace("-", "").substring(0, 20))
+                    .update();
+        }
 
         createdUserIds.add(userId);
         return userId;
@@ -771,6 +997,15 @@ class FriendRequestConcurrencyIntegrationTest {
             UserPair pair,
             IndependentLockGate gate
     ) {
+        return holdLockAndExecute(pair, gate, () -> {
+        });
+    }
+
+    private Future<Void> holdLockAndExecute(
+            UserPair pair,
+            IndependentLockGate gate,
+            Runnable beforeCommit
+    ) {
         return submit(() -> {
             TransactionTemplate template = new TransactionTemplate(
                     transactionManager
@@ -794,6 +1029,7 @@ class FriendRequestConcurrencyIntegrationTest {
                         gate.releaseSignal(),
                         "independent lock release"
                 );
+                beforeCommit.run();
             });
             return null;
         });
@@ -1009,6 +1245,11 @@ class FriendRequestConcurrencyIntegrationTest {
             LockPlan newPlan = new LockPlan(pair, acquisitionCount);
             assertThat(plan.compareAndSet(null, newPlan)).isTrue();
             return newPlan;
+        }
+
+        private void replacePlan(LockPlan newPlan) {
+            releaseAll();
+            plan.set(newPlan);
         }
 
         private void releaseAll() {

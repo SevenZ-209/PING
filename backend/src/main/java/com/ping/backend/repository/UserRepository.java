@@ -15,6 +15,8 @@ public interface UserRepository
 
     Optional<User> findByEmail(String email);
 
+    boolean existsByIdAndEmailVerifiedAtIsNotNull(UUID id);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT u FROM User u WHERE u.id = :id")
     Optional<User> findByIdForUpdate(@Param("id") UUID id);

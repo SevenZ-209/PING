@@ -2,11 +2,13 @@ package com.ping.backend.exception;
 
 import com.ping.backend.controller.SocialApiController;
 import com.ping.backend.dto.ApiErrorResponse;
+import com.ping.backend.repository.PingLockContentionException;
 import com.ping.backend.security.AuthenticatedActorResolver;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -180,6 +182,77 @@ public class SocialApiExceptionHandler {
         );
     }
 
+    @ExceptionHandler(PingException.class)
+    public ResponseEntity<ApiErrorResponse> handlePing(PingException exception) {
+        return switch (exception.getReason()) {
+            case ACTOR_NOT_ELIGIBLE -> noStoreError(actorNotEligible());
+            case PING_NOT_ACCESSIBLE -> noStoreError(inaccessible(
+                    "PING_NOT_ACCESSIBLE",
+                    "The ping is not accessible."
+            ));
+            case PING_RECIPIENTS_UNAVAILABLE -> noStoreError(inaccessible(
+                    "PING_RECIPIENTS_UNAVAILABLE",
+                    "One or more selected recipients are unavailable."
+            ));
+            case CREATOR_CANNOT_JOIN -> noStoreError(invalid(
+                    "CREATOR_CANNOT_JOIN",
+                    "The creator cannot join their own ping."
+            ));
+            case CREATOR_CANNOT_LEAVE -> noStoreError(invalid(
+                    "CREATOR_CANNOT_LEAVE",
+                    "The creator cannot leave their own ping."
+            ));
+            case PING_NOT_ACTIVE -> noStoreError(conflict(
+                    "PING_NOT_ACTIVE",
+                    "The ping is no longer active."
+            ));
+            case PING_FULL -> noStoreError(conflict(
+                    "PING_FULL",
+                    "The ping has reached maximum capacity."
+            ));
+            case INVALID_REQUEST -> noStoreError(invalid(
+                    "INVALID_REQUEST",
+                    "The request is invalid."
+            ));
+            case INVALID_PING_TITLE -> noStoreError(invalid(
+                    "INVALID_PING_TITLE",
+                    "The ping title is invalid."
+            ));
+            case INVALID_PING_LOCATION -> noStoreError(invalid(
+                    "INVALID_PING_LOCATION",
+                    "The ping location is invalid."
+            ));
+            case INVALID_PING_NOTE -> noStoreError(invalid(
+                    "INVALID_PING_NOTE",
+                    "The ping note is invalid."
+            ));
+            case INVALID_PING_DURATION -> noStoreError(invalid(
+                    "INVALID_PING_DURATION",
+                    "The ping duration is invalid."
+            ));
+            case INVALID_PING_SCHEDULE -> noStoreError(invalid(
+                    "INVALID_PING_SCHEDULE",
+                    "The ping schedule is invalid."
+            ));
+            case INVALID_PING_CAPACITY -> noStoreError(invalid(
+                    "INVALID_PING_CAPACITY",
+                    "The ping capacity is invalid."
+            ));
+            case INVALID_PING_RECIPIENTS -> noStoreError(invalid(
+                    "INVALID_PING_RECIPIENTS",
+                    "The ping recipients are invalid."
+            ));
+        };
+    }
+
+    @ExceptionHandler(PingLockContentionException.class)
+    public ResponseEntity<ApiErrorResponse> handlePingLockContention() {
+        return noStoreError(conflict(
+                "PING_BUSY",
+                "The ping is temporarily busy. Please try again."
+        ));
+    }
+
     @ExceptionHandler(InvalidPaginationException.class)
     public ResponseEntity<ApiErrorResponse> handleInvalidPagination() {
         return invalid(
@@ -295,6 +368,16 @@ public class SocialApiExceptionHandler {
                 "INTERNAL_ERROR",
                 "An unexpected error occurred."
         );
+    }
+
+    private ResponseEntity<ApiErrorResponse> noStoreError(
+            ResponseEntity<ApiErrorResponse> response
+    ) {
+        return ResponseEntity.status(response.getStatusCode())
+                .headers(response.getHeaders())
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.PRAGMA, "no-cache")
+                .body(response.getBody());
     }
 
     private ResponseEntity<ApiErrorResponse> error(

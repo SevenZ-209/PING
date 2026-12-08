@@ -1592,7 +1592,8 @@ class FriendSchemaIntegrationTest {
                     verificationTokenId
             );
 
-            flyway(dataSource, null).migrate();
+            flyway(dataSource, MigrationVersion.fromVersion("4"))
+                    .migrate();
 
             UpgradeSnapshot afterMigration = captureUpgradeSnapshot(
                     upgradeJdbc,

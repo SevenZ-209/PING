@@ -5,6 +5,8 @@ import com.ping.backend.entity.UserPair;
 import com.ping.backend.entity.UserBlock;
 import com.ping.backend.entity.UserProfile;
 import com.ping.backend.repository.FriendshipQueries;
+import com.ping.backend.repository.LockedRecipientFriendship;
+import com.ping.backend.validation.PublicPaginationValidator;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -13,12 +15,19 @@ import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.SliceImpl;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Array;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,10 +39,40 @@ import java.util.UUID;
 @Repository
 public class FriendshipQueriesImpl implements FriendshipQueries {
 
+    private static final String LOCK_EXACT_GENERATION_FOR_SHARE_SQL = """
+            SELECT id
+            FROM friendships
+            WHERE id = ?
+              AND user_low_id = ?
+              AND user_high_id = ?
+              AND ended_at IS NULL
+            FOR SHARE
+            """;
+
+    private static final String LOCK_BATCH_GENERATIONS_FOR_SHARE_SQL = """
+            SELECT id, user_low_id, user_high_id
+            FROM friendships
+            WHERE id = ANY (?)
+              AND ended_at IS NULL
+              AND (user_low_id = ? OR user_high_id = ?)
+            ORDER BY user_low_id ASC, user_high_id ASC
+            FOR SHARE
+            """;
+
     private final EntityManager entityManager;
+    private final PostgresPingLockSupport pingLockSupport;
 
     public FriendshipQueriesImpl(EntityManager entityManager) {
+        this(entityManager, new PostgresPingLockSupport(entityManager));
+    }
+
+    @Autowired
+    public FriendshipQueriesImpl(
+            EntityManager entityManager,
+            PostgresPingLockSupport pingLockSupport
+    ) {
         this.entityManager = entityManager;
+        this.pingLockSupport = pingLockSupport;
     }
 
     @Override
@@ -51,6 +90,113 @@ public class FriendshipQueriesImpl implements FriendshipQueries {
         return Optional.ofNullable(
                 entityManager.createQuery(query).getSingleResultOrNull()
         );
+    }
+
+    @Override
+    public Optional<UUID> findActiveFriendshipIdByPair(UserPair pair) {
+        Objects.requireNonNull(pair, "pair is required");
+
+        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+        CriteriaQuery<UUID> query = cb.createQuery(UUID.class);
+        Root<Friendship> friendship = query.from(Friendship.class);
+
+        query.select(friendship.<UUID>get("id"))
+                .where(activePairPredicate(cb, friendship, pair));
+
+        return Optional.ofNullable(
+                entityManager.createQuery(query).getSingleResultOrNull()
+        );
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<UUID> lockActiveOwnedFriendshipIdForShare(
+            UUID candidateFriendshipId,
+            UserPair pair
+    ) {
+        Objects.requireNonNull(
+                candidateFriendshipId,
+                "candidateFriendshipId is required"
+        );
+        Objects.requireNonNull(pair, "pair is required");
+
+        return pingLockSupport.executeWithLockTimeout(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    LOCK_EXACT_GENERATION_FOR_SHARE_SQL
+            )) {
+                statement.setObject(1, candidateFriendshipId);
+                statement.setObject(2, pair.lowId());
+                statement.setObject(3, pair.highId());
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    if (resultSet.next()) {
+                        return Optional.of(resultSet.getObject("id", UUID.class));
+                    }
+                    return Optional.empty();
+                }
+            }
+        });
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<LockedRecipientFriendship> lockActiveFriendshipsForShareOrdered(
+            UUID actorId,
+            Collection<UUID> candidateFriendshipIds
+    ) {
+        Objects.requireNonNull(actorId, "actorId is required");
+        Objects.requireNonNull(
+                candidateFriendshipIds,
+                "candidateFriendshipIds is required"
+        );
+        if (candidateFriendshipIds.size() > PublicPaginationValidator.MAXIMUM_SIZE) {
+            throw new IllegalArgumentException(
+                    "candidateFriendshipIds must contain at most "
+                            + PublicPaginationValidator.MAXIMUM_SIZE
+                            + " values"
+            );
+        }
+        if (candidateFriendshipIds.isEmpty()) {
+            return List.of();
+        }
+
+        LinkedHashSet<UUID> uniqueIds = new LinkedHashSet<>();
+        for (UUID candidateId : candidateFriendshipIds) {
+            uniqueIds.add(Objects.requireNonNull(
+                    candidateId,
+                    "candidateFriendshipId is required"
+            ));
+        }
+
+        return pingLockSupport.executeWithLockTimeout(connection -> {
+            Array uuidArray = connection.createArrayOf(
+                    "uuid",
+                    uniqueIds.toArray(new UUID[0])
+            );
+            try (PreparedStatement statement = connection.prepareStatement(
+                    LOCK_BATCH_GENERATIONS_FOR_SHARE_SQL
+            )) {
+                statement.setArray(1, uuidArray);
+                statement.setObject(2, actorId);
+                statement.setObject(3, actorId);
+
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    List<LockedRecipientFriendship> locked = new ArrayList<>();
+                    while (resultSet.next()) {
+                        UUID friendshipId = resultSet.getObject("id", UUID.class);
+                        UUID lowId = resultSet.getObject("user_low_id", UUID.class);
+                        UUID highId = resultSet.getObject("user_high_id", UUID.class);
+                        UUID partnerId = actorId.equals(lowId) ? highId : lowId;
+                        locked.add(new LockedRecipientFriendship(
+                                partnerId,
+                                friendshipId
+                        ));
+                    }
+                    return List.copyOf(locked);
+                }
+            } finally {
+                uuidArray.free();
+            }
+        });
     }
 
     @Override

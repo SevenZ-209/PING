@@ -95,7 +95,7 @@ class FriendDomainPersistenceIntegrationTest {
     }
 
     @Test
-    void persistenceInfrastructure_validatesV1ThroughV4Mappings() {
+    void persistenceInfrastructure_validatesV1ThroughV5Mappings() {
         assertThat(postgres.isRunning()).isTrue();
         assertThat(entityManager).isNotNull();
 
@@ -109,7 +109,7 @@ class FriendDomainPersistenceIntegrationTest {
                 .query(String.class)
                 .list();
 
-        assertThat(versions).containsExactly("1", "2", "3", "4");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5");
     }
 
     @Test
